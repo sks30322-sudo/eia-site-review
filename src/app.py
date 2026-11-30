@@ -59,9 +59,12 @@ def output_folder_block():
             st.session_state.pop("diag", None)
             st.toast(f"입지검토서 저장 위치 변경: {path}")
             st.rerun()
-    if c2.button("폴더 열기", use_container_width=True, key="open_out"):
-        Path(cur).mkdir(parents=True, exist_ok=True)
-        os.startfile(cur)
+    p = pj()
+    target = p.dir if p else Path(cur)                 # 프로젝트를 불러왔으면 그 프로젝트 폴더
+    if c2.button("폴더 열기", use_container_width=True, key="open_out",
+                 help=f"열 폴더: {target}"):
+        target.mkdir(parents=True, exist_ok=True)
+        os.startfile(target)
 
 
 def diag():
@@ -170,10 +173,6 @@ with st.sidebar:
                         st.error(str(e))
     if pj():
         st.divider()
-        st.caption(f"결과 폴더: `{pj().dir}`")
-        if st.button("📂 결과 폴더 열기", use_container_width=True):
-            pj().dir.mkdir(parents=True, exist_ok=True)
-            os.startfile(pj().dir)
         a = pj().analysis
         st.caption("진행 상태")
         st.write(("✅" if pj().parcel else "⬜") + " 대상지  "
