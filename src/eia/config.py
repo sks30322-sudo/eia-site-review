@@ -26,7 +26,7 @@ DEFAULTS = {
     "fallback_root": "",                       # NAS에 없는 자료를 찾을 보조 폴더(선택)
     "vworld_key_file": r"{nas_root}\API Key\브이월드_회사계정_www.vworld.kr_건물통합정보.txt",
     "eco_key_file": r"{nas_root}\API Key\공공테이터포털_회사계정_data.go.kr_생태자연도.txt",
-    "template": r"{nas_root}\양식\검토서 양식.hwpx",
+    "template": r"{nas_root}\..\00_자동화 보고서 양식\입지검토서 양식.hwpx",
     "output_dir": str(Path.home() / "Documents" / "환경입지검토"),
     "input_dir": "",                           # 대상지 shp를 고를 폴더(선택)
     "update_repo": "sks30322-sudo/eia-site-review",
@@ -50,11 +50,60 @@ def settings() -> dict:
         s = dict(DEFAULTS)
         if SETTINGS_PATH.exists():
             try:
-                s.update(json.loads(SETTINGS_PATH.read_text(encoding="utf-8")))
+                s.update(json.loads(SETTINGS_PATH.read_text(encoding="utf-8-sig")))   # 메모장 BOM 허용
             except Exception:
                 pass
         _settings_cache = s
+        if not _exists(s["nas_root"]):            # 설정 경로가 없으면 NAS 자동 탐색
+            found = detect_nas()
+            if found:
+                save_settings({"nas_root": found, "nas_autodetected": found})
     return _settings_cache
+
+
+# ------------------------------------------------------------------ NAS 자동 탐색
+NAS_FOLDER = "00_Shared GIS Data"
+NAS_MARKERS = ("임상도", "API Key", "각종 보호지역 shp", "산줄기", "수질오염총량관리지역")
+
+
+def _exists(p: str, timeout: float = 3.0) -> bool:
+    """네트워크 경로가 끊겨 있어도 오래 멈추지 않도록 시간 제한을 둔 존재 확인."""
+    if not p:
+        return False
+    import threading
+    box = []
+    t = threading.Thread(target=lambda: box.append(os.path.isdir(p)), daemon=True)
+    t.start()
+    t.join(timeout)
+    return bool(box and box[0])
+
+
+def is_nas_root(p: str) -> bool:
+    return _exists(p) and sum(_exists(os.path.join(p, m), 2.0) for m in NAS_MARKERS) >= 2
+
+
+def _drives() -> list[str]:
+    """연결된 드라이브 목록 (네트워크 → 로컬 → 이동식 순)."""
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        mask = k.GetLogicalDrives()
+        ds = [f"{chr(65 + i)}:\\" for i in range(26) if mask >> i & 1]
+        order = {4: 0, 3: 1, 2: 2}                 # DRIVE_REMOTE, FIXED, REMOVABLE
+        ds = [d for d in ds if k.GetDriveTypeW(d) in order]
+        return sorted(ds, key=lambda d: order[k.GetDriveTypeW(d)])
+    except Exception:
+        return []
+
+
+def detect_nas(candidates: list[str] | None = None) -> str | None:
+    """'00_Shared GIS Data' 폴더(표식 폴더 2개 이상 포함)를 찾아 경로 반환."""
+    roots_ = candidates if candidates is not None else _drives()
+    for d in roots_:
+        for p in (os.path.join(d, NAS_FOLDER), d):
+            if is_nas_root(p):
+                return os.path.normpath(p)
+    return None
 
 
 def save_settings(new: dict):
@@ -100,7 +149,7 @@ def gis_glob(pattern: str) -> list[str]:
 
 
 def template_path() -> Path:
-    return Path(_expand(settings()["template"]))
+    return Path(os.path.normpath(_expand(settings()["template"])))     # '{nas_root}\..\' 정리
 
 
 def input_dir() -> Path | None:
@@ -168,7 +217,10 @@ def diagnostics() -> list[tuple[str, bool, str]]:
     """(항목, 정상여부, 설명) — 설정 화면·첫 실행 점검용."""
     out = []
     nas = Path(settings()["nas_root"])
-    out.append(("NAS 공유폴더", nas.exists(), str(nas)))
+    auto = settings().get("nas_autodetected") == str(nas)
+    out.append(("NAS 공유폴더", nas.exists(),
+                str(nas) + (" (자동 탐색)" if auto else "") if nas.exists()
+                else f"{nas} 없음 — NAS 연결(탐색기에서 열리는지) 확인 또는 설정에서 경로 지정"))
     try:
         k = api_key("vworld")
         out.append(("V-World API 키", bool(k), "키 파일 읽기 성공"))

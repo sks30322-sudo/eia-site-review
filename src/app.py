@@ -101,9 +101,20 @@ with st.sidebar:
     st.divider()
     with st.expander("⚙️ 설정 · 자료 점검", expanded=not all(ok for _, ok, _ in diag())):
         show_diag(diag())
-        if st.button("다시 점검"):
+        c1, c2 = st.columns(2)
+        if c1.button("다시 점검"):
             st.session_state.pop("diag", None)
             st.rerun()
+        if c2.button("🔍 NAS 자동 찾기"):
+            found = config.detect_nas()
+            if found:
+                config.save_settings({"nas_root": found, "nas_autodetected": found})
+                st.session_state.pop("diag", None)
+                st.toast(f"NAS 찾음: {found}")
+                st.rerun()
+            else:
+                st.error("연결된 드라이브에서 '00_Shared GIS Data' 폴더를 찾지 못했습니다. "
+                         "탐색기에서 NAS를 연결하거나 아래에 경로(예: \\\\서버\\공유\\00_Shared GIS Data)를 입력하세요.")
         settings_panel()
     with st.expander(f"ℹ️ 버전 v{config.VERSION}"):
         if updater.pending():
