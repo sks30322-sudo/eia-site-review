@@ -18,8 +18,15 @@ from PIL import Image
 
 NS_HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
 NS_HC = "http://www.hancom.co.kr/hwpml/2011/core"
+NS_HH = "http://www.hancom.co.kr/hwpml/2011/head"
 HP = "{%s}" % NS_HP
 HC = "{%s}" % NS_HC
+HH = "{%s}" % NS_HH
+
+BLACK, RED = "#000000", "#FF0000"
+# 붉은 글씨로 강조할 문구: '확인 필요'가 들어간 구절(앞쪽 쉼표·괄호·콜론 이후부터 '필요'까지)
+EMPH = re.compile(r"확인\s*필요")
+EMPH_DELIMS = ",(:)（）"
 
 # 그림 규격 (hwpunit)
 PIC_W = 44000
@@ -115,6 +122,10 @@ class HwpxReport:
         self.z = zipfile.ZipFile(self.template)
         self.root = etree.fromstring(self.z.read("Contents/section0.xml"))
         self.kids = list(self.root)
+        self.header = etree.fromstring(self.z.read("Contents/header.xml"))
+        self._charprs = {e.get("id"): e for e in self.header.iter(HH + "charPr")}
+        self._color_cache: dict[tuple, str] = {}
+        self.header_changed = False
         self.modified: list = []          # 텍스트 변경 문단
         self.pic_paras: list = []         # (문단, 높이)
         self.new_images: dict[str, str] = {}
@@ -376,6 +387,59 @@ class HwpxReport:
         if ps:
             self.set_p_text(ps[-1], text)
 
+    # ------------------------------------------------------------ 글자색
+    def charpr_color(self, cid: str, color: str) -> str:
+        """글자 모양 cid와 같고 색만 다른 글자 모양 id (없으면 header.xml에 복제해 추가)."""
+        base = self._charprs.get(cid)
+        if base is None or (base.get("textColor") or BLACK).upper() == color:
+            return cid
+        key = (cid, color)
+        if key not in self._color_cache:
+            new = copy.deepcopy(base)
+            nid = str(max(int(i) for i in self._charprs) + 1)
+            new.set("id", nid)
+            new.set("textColor", color)
+            base.getparent().append(new)
+            self._charprs[nid] = new
+            props = base.getparent()
+            props.set("itemCnt", str(len(props.findall(HH + "charPr"))))
+            self._color_cache[key] = nid
+            self.header_changed = True
+        return self._color_cache[key]
+
+    def colorize(self, p):
+        """프로그램이 채운 문단: 기본 검은색, '확인 필요' 구절만 붉은색 (run 분할)."""
+        runs = p.findall(HP + "run")
+        if not runs or any(ch.tag != HP + "t" for r in runs for ch in r):
+            return                                  # 그림·컨트롤이 든 문단은 건드리지 않음
+        text = txt(p)
+        base = runs[0].get("charPrIDRef")
+        black = self.charpr_color(base, BLACK)
+        spans, last = [], 0
+        for m in EMPH.finditer(text):
+            s = max(text.rfind(d, 0, m.start()) for d in EMPH_DELIMS) + 1
+            while s < m.start() and text[s] == " ":
+                s += 1
+            s = max(s, last)
+            spans.append((s, m.end()))
+            last = m.end()
+        segs, pos = [], 0
+        for s, e in spans:
+            if s > pos:
+                segs.append((text[pos:s], black))
+            segs.append((text[s:e], self.charpr_color(base, RED)))
+            pos = e
+        if pos < len(text) or not segs:
+            segs.append((text[pos:], black))
+        anchor = runs[0]
+        for seg, cid in segs:
+            r = etree.Element(HP + "run", charPrIDRef=cid)
+            t = etree.SubElement(r, HP + "t")
+            t.text = seg
+            anchor.addprevious(r)
+        for r in runs:
+            p.remove(r)
+
     @staticmethod
     def make_splittable(tbl):
         """'글자처럼 취급' 표를 문단 기준 배치로 바꿔 쪽 경계에서 행 단위로 나뉘게 한다(pageBreak=CELL)."""
@@ -493,6 +557,8 @@ class HwpxReport:
 
     # ------------------------------------------------------------ 저장
     def save(self, out: str | Path, preview_text: str = "", tokens: set | None = None, exclude: str = "") -> dict:
+        for p in self.modified:
+            self.colorize(p)
         self._relayout()
         xml = etree.tostring(self.root, xml_declaration=True, encoding="UTF-8", standalone=True).decode("utf8")
         body = txt(self.root)
@@ -522,6 +588,8 @@ class HwpxReport:
                     data = xml.encode("utf8")
                 elif n == "Contents/content.hpf":
                     data = hpf.encode("utf8")
+                elif n == "Contents/header.xml" and self.header_changed:
+                    data = etree.tostring(self.header, xml_declaration=True, encoding="UTF-8", standalone=True)
                 elif n == "Preview/PrvText.txt":
                     data = preview_text.encode("utf8")
                 zi = zipfile.ZipInfo(n, date_time=info.date_time)
