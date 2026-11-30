@@ -39,10 +39,10 @@
 
 | 보호지역 | 출처 | 비고 |
 |---|---|---|
-| 야생생물보호구역 / 특별보호구역 | V-World `LT_C_UM221` | API 실패 시 NAS shp |
-| 자연공원(국립·도립·군립) | V-World `LT_C_WGISNPGUG/NPDO/NPGUN` | API 실패 시 NAS shp |
-| 산림유전자원보호구역 | V-World `LT_C_UF151`(산림보호구역 중 해당 구분) | API 실패 시 NAS shp |
-| 백두대간보호지역(핵심·완충) | V-World `LT_C_UF901` | API 실패 시 NAS shp |
+| 야생생물보호구역 / 특별보호구역 | V-World `LT_C_UM221` | API만 (NAS shp 삭제) |
+| 자연공원(국립·도립·군립) | V-World `LT_C_WGISNPGUG/NPDO/NPGUN` | API만 (NAS shp 삭제) |
+| 산림유전자원보호구역 | V-World `LT_C_UF151`(산림보호구역 중 해당 구분) | API만 (NAS shp 삭제) |
+| 백두대간보호지역(핵심·완충) | V-World `LT_C_UF901` | API만 (NAS shp 삭제) |
 | 국가유산보호구역 | V-World `LT_C_UO301` | API만 |
 | 습지주변관리지역 | V-World `LT_C_UM901` | API만 (신규 항목) |
 | 습지보호지역(국가·시도) | V-World `LT_C_UM901` **+** NAS shp | API에 연안(갯벌) 습지가 없어 병행 |

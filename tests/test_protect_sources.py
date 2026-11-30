@@ -24,6 +24,7 @@ def test_api_failure_falls_back_to_shp(monkeypatch):
         raise vworld.VWorldError("테스트용 API 장애")
     monkeypatch.setattr(vworld, "get_features", boom)
     r = protect.analyze(P)
-    assert r["wildlife"]["source"] == "NAS shp" and "API 실패" in r["wildlife"]["warning"]
-    assert r["wetland"]["source"] == "NAS shp" and r["wetland"]["dist_m"] is not None
-    assert "error" in r["wetland_mgmt"] and "error" in r["heritage"]      # shp 없는 API 전용 항목
+    assert r["wetland"]["source"] == "NAS shp" and "API 실패" in r["wetland"]["warning"]   # 병행 항목은 shp로 계속
+    assert r["wetland"]["dist_m"] is not None
+    for k in ("wildlife", "wildlife_sp", "park", "forest_gene", "baekdu", "wetland_mgmt", "heritage"):
+        assert "error" in r[k], k                                        # API 전용 항목은 오류로 표시
