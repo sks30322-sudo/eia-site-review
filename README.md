@@ -1,0 +1,70 @@
+# 환경입지검토서 작성 프로그램
+
+대상지 주소(또는 shp)를 넣으면 다음을 차례로 처리해 hwpx 검토서를 만드는 Windows 프로그램입니다.
+- GIS 분석
+- 지도 8종 작성
+- 검토 문구 초안 작성(규칙 기반)
+- 양식 hwpx 채우기
+
+1차 지원 사업 유형은 **골프장**입니다.
+
+## 설치
+1. [Releases](../../releases)에서 `EIA-SiteReview-Setup-<버전>.exe`를 내려받아 실행합니다. 관리자 권한은 필요 없습니다.
+2. 바탕화면의 **환경입지검토서 작성** 아이콘을 누르면 전용 창이 열립니다.
+3. 처음 실행하면 왼쪽 **⚙️ 설정 · 자료 점검**에서 경로를 확인합니다. 설정은 PC별로 `%LOCALAPPDATA%\EIA-SiteReview\settings.json`에 저장됩니다.
+
+| 설정 | 기본값 |
+|---|---|
+| NAS 공유 GIS 폴더 | `Z:\00_Shared GIS Data` |
+| V-World 키 파일 | `{nas_root}\API Key\브이월드_회사계정_…txt` |
+| 생태자연도 API 키 파일 | `{nas_root}\API Key\공공테이터포털_회사계정_data.go.kr_생태자연도.txt` |
+| 검토서 양식 | `{nas_root}\양식\검토서 양식.hwpx` |
+| 결과 저장 폴더 | `문서\환경입지검토` |
+
+## 자료 출처
+| 자료 | 출처 |
+|---|---|
+| 필지 경계, 하천망, 배경지도, 국가유산보호도 | V-World API |
+| 생태자연도 | 국립생태원 생태자연도 WFS API(공공데이터포털). 실패하면 NAS의 `생태자연도` shp로 대체 |
+| 임상도(gdb), 산줄기, 수질오염총량 단위유역, 각종 보호지역, 소하천, 저수지, 내륙습지, 철새 | NAS 공유폴더 |
+| 경사도 | SRTM 30m(자동, 참고값). 정밀 DEM GeoTIFF나 등고선 shp를 지정하면 10m 격자로 계산 |
+
+API 키와 GIS 자료는 이 저장소에 포함하지 않습니다.
+
+## 업데이트
+- 프로그램은 시작할 때 GitHub Releases의 최신 버전을 확인합니다. 새 버전이 있으면 확인 창이 뜨고, 내려받은 뒤 다시 시작해 적용합니다. 왼쪽 **ℹ️ 버전** 메뉴에서 직접 확인할 수도 있습니다.
+- 새 버전 배포(관리자):
+  1. `src\VERSION`의 버전을 올립니다.
+  2. 아래 명령을 실행합니다.
+     ```
+     powershell -ExecutionPolicy Bypass -File installer\release.ps1 -Notes "변경 내용"
+     ```
+  3. 릴리스에 `eia-src.zip`(자동 업데이트용)과 설치 파일이 함께 올라갑니다.
+- 패키지 목록(`src\requirements.txt`)이 바뀌면, 각 PC가 업데이트할 때 자동으로 설치합니다. Python 버전을 바꿀 때는 `-FullBuild`로 설치 파일을 새로 만들어 다시 설치해야 합니다.
+
+## 개발
+```
+python -m venv .venv && .venv\Scripts\pip install -r src\requirements.txt pytest
+.venv\Scripts\python -m pytest tests -q
+.venv\Scripts\streamlit run src\app.py           # 개발용 실행
+powershell -ExecutionPolicy Bypass -File installer\build.ps1   # 설치 파일 빌드 (Inno Setup 6 필요)
+```
+
+## 구조
+```
+src/
+  launcher.py      실행기: 업데이트 확인 → 내부 서버 → 전용 창(Edge 앱 모드)
+  app.py           화면 (Streamlit)
+  config.yaml      레이어 레지스트리(NAS 상대경로, API 코드)
+  eia/             분석(analysis), 지도(maps), 규칙(rules), hwpx 빌더(hwpx), 업데이트(updater)
+installer/
+  bootstrap.pyw    바로가기 진입점: 준비된 업데이트 적용 후 launcher 실행
+  installer.iss    Inno Setup 스크립트
+  build.ps1        Python 임베디드 런타임 + 패키지 + 설치 파일 빌드
+  release.ps1      GitHub Release 배포
+```
+
+## 주의사항
+- 경사도: SRTM 30m는 급경사를 과소평가합니다. 골프장의 25°·40% 판정에는 정밀 DEM을 쓰세요.
+- 상수원·취수장 거리는 직선거리입니다. 유하거리는 따로 확인해야 합니다.
+- 취수장 위치, 저수지 유효저수량, 별도관리지역은 자료가 없어 "확인 필요"로 표기됩니다.

@@ -1,0 +1,355 @@
+"""지도 8종 (runmaps1~4 파라미터화). 라벨은 분석 결과(analysis dict)에서 만든다."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+from matplotlib.colors import BoundaryNorm, ListedColormap
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
+from shapely.geometry import box
+from shapely.ops import unary_union
+
+from .. import config, gisio
+from ..parcel import to_work
+from .base import DARK, HALO, WEB, MapCanvas, draw_parcel, to_web
+
+MAP_TITLES = {
+    "loc": "대상지 위치도",
+    "eco": "생태자연도",
+    "forest_type": "임상도(수종)",
+    "forest_age": "임상도(영급)",
+    "ridge": "산줄기",
+    "slope": "경사도",
+    "basin": "수질오염총량 단위유역",
+    "water": "주변 수계",
+}
+# 종횡비·기본 폭(m)·배경 — SKILL.md 규격
+SPEC = {
+    "loc": dict(aspect=0.739, width_m=6200, layer="Satellite", alpha=1.0),
+    "eco": dict(aspect=0.78, width_m=2400, layer="Base", alpha=1.0),
+    "forest_type": dict(aspect=1.75, width_m=3000, layer="Base", alpha=0.5),
+    "forest_age": dict(aspect=1.75, width_m=3000, layer="Base", alpha=0.5),
+    "ridge": dict(aspect=1.75, width_m=9000, layer="Base", alpha=0.8),
+    "slope": dict(aspect=1.75, width_m=3000, layer="Base", alpha=0.5),
+    "basin": dict(aspect=1.75, width_m=14000, layer="Base", alpha=0.8),
+    "water": dict(aspect=1.75, width_m=6000, layer="Base", alpha=0.8),
+}
+MAPS = list(MAP_TITLES)
+
+
+@dataclass
+class Ctx:
+    p4326: object
+    analysis: dict
+    out_dir: Path
+    opts: dict | None = None
+
+    def __post_init__(self):
+        self.p5186 = to_work(self.p4326)
+        self.pweb = to_web(self.p5186)
+        self.lat = self.p4326.centroid.y
+        c = self.pweb.centroid
+        self.center = (c.x, c.y)
+        # 대상지 크기에 맞춰 최소 폭 확보
+        b = self.p5186.bounds
+        self.size_m = max(b[2] - b[0], b[3] - b[1])
+
+
+def default_settings(ctx: Ctx | None = None) -> dict:
+    out = {}
+    for k, s in SPEC.items():
+        w = s["width_m"]
+        if ctx is not None:
+            mult = {"loc": 3.0, "eco": 1.6, "ridge": 4, "basin": 6, "water": 3}.get(k, 1.6)
+            w = max(w, round(ctx.size_m * mult, -2))
+        out[k] = {"width_m": w, "shift_x": 0, "shift_y": 0, "callout_dx": None, "callout_dy": None}
+    return out
+
+
+def _canvas(ctx: Ctx, key: str, st: dict) -> MapCanvas:
+    s = SPEC[key]
+    k = np.cos(np.radians(ctx.lat))
+    c = (ctx.center[0] + st.get("shift_x", 0) / k, ctx.center[1] + st.get("shift_y", 0) / k)
+    return MapCanvas(c, st["width_m"], s["aspect"], s["layer"], s["alpha"], lat=ctx.lat)
+
+
+def _radius(cv: MapCanvas, ctx: Ctx):
+    xmin, xmax, ymin, ymax = cv.extent
+    return max(xmax - xmin, ymax - ymin) * cv.k * 0.75
+
+
+def _ebox(cv):
+    return box(cv.extent[0], cv.extent[2], cv.extent[1], cv.extent[3])
+
+
+def _dist_txt(m):
+    if m is None:
+        return "-"
+    return f"약 {m / 1000:.1f}km" if m >= 1000 else f"약 {round(m, -1):.0f}m"
+
+
+# ------------------------------------------------------------------ 위치도
+def map_loc(ctx: Ctx, st: dict, cv: MapCanvas):
+    from ..analysis import basin as basin_mod
+    from ..analysis import ridge as ridge_mod
+    a = ctx.analysis
+    eb = _ebox(cv)
+    leg = []
+    feats, cfg = ridge_mod.load(ctx.p5186, _radius(cv, ctx))
+    crossing = {e["name"] for e in (a.get("ridge", {}).get("crossing") or [])}
+    drawn = False
+    for f in feats:
+        if not crossing or ridge_mod.clean(gisio.name_of(f, cfg["name"])) not in crossing:
+            continue            # 위치도에는 종합표 'O' 항목(저촉 산줄기)만 표기
+        g = to_web(f.geom)
+        if g.intersects(eb):
+            cv.draw(g, color="white", linewidth=6.5, zorder=7)
+            cv.draw(g, color="#ff2fd0", linewidth=3.8, zorder=8)
+            drawn = True
+    if drawn:
+        nm = ", ".join(sorted(crossing)) if crossing else "주변 산줄기"
+        leg.append(Line2D([0], [0], color="#ff2fd0", lw=3.5, label=f"백두대간·정맥·지맥 ({nm})"))
+    main = (a.get("basin") or {}).get("main")
+    if main:
+        for h in basin_mod.load_basins(ctx.p5186, 0):
+            if h["name"] == main["name"]:
+                b = to_web(h["_f"].geom).boundary
+                cv.draw(b, color="black", linewidth=5.5, zorder=5)
+                cv.draw(b, color="#ffe600", linewidth=3.2, zorder=6, linestyle=(0, (5, 3)))
+                leg.append(Line2D([0], [0], color="#ffe600", lw=3, ls=(0, (5, 3)),
+                                  label=f"수질오염총량 단위유역 경계({main['name']})"))
+                break
+    draw_parcel(cv, ctx.pweb, fs=17, fill_alpha=0.0)
+    ax = cv.ax
+    if crossing:
+        e = a["ridge"]["crossing"][0]
+        x, y = cv.rel(0.04, 0.70)
+        ax.text(x, y, f"{e['name']}\n(대상지 통과 약 {e['cross_m']:,}m)", fontsize=15, fontweight="bold",
+                color="#ff2fd0", zorder=40, path_effects=HALO, va="center")
+    if main:
+        # 대상지와 겹치지 않도록 대상지 반대편(상단/하단) 좌측에 배치
+        py = (ctx.center[1] - cv.extent[2]) / (cv.extent[3] - cv.extent[2])
+        x, y = cv.rel(0.05, 0.16 if py > 0.4 else 0.86)
+        ax.text(x, y, f"수질오염총량\n“{main['name']}” 단위유역\n({main['label']})", fontsize=14,
+                fontweight="bold", color="#ffe600", zorder=40, path_effects=DARK, va="center")
+    leg.append(Patch(fc=(1, 0, 0, 0.1), ec="#e60000", lw=2, label="대상지"))
+    cv.decorate(scale_m=1000, legend=leg)
+
+
+# ------------------------------------------------------------------ 생태자연도
+def map_eco(ctx: Ctx, st: dict, cv: MapCanvas):
+    from ..analysis import eco as eco_mod
+    col = {"1": "#004d1a", "2": "#6fd152", "3": "#ffffff"}
+    grp = eco_mod.load_grades(ctx.p5186, _radius(cv, ctx))
+    for k in ("3", "2", "1"):
+        if not grp[k]:
+            continue
+        u = to_web(unary_union([g.buffer(0) for g in grp[k]]))
+        cv.draw(u, facecolor=col[k], edgecolor="#222222", linewidth=1.0, alpha=0.92 if k != "3" else 0.0, zorder=5)
+    draw_parcel(cv, ctx.pweb, fs=16, fill_alpha=0.10)
+    h = [Patch(fc=col["1"], ec="black", label="1등급"), Patch(fc=col["2"], ec="black", label="2등급"),
+         Patch(fc="white", ec="black", label="3등급"), Patch(fc="#ffaa00", ec="black", label="별도관리지역")]
+    leg = cv.decorate(legend=h, legend_title="생태자연도",
+                      legend_kw=dict(fontsize=13, title_fontsize=14, framealpha=1.0, edgecolor="black",
+                                     fancybox=False, borderpad=0.8, handlelength=2.4,
+                                     prop={"weight": "bold", "size": 13}))
+    leg.get_title().set_fontweight("bold")
+
+
+# ------------------------------------------------------------------ 임상도
+FT_COL = {"활엽수림": "#66bb6a", "침엽수림": "#1b5e20", "혼효림": "#aed581", "무립목지/비산림": "#e0e0e0"}
+AG_COL = {"1영급": "#fff9c4", "2영급": "#fff176", "3영급": "#ffd54f", "4영급": "#ffa726", "5영급": "#ef6c00",
+          "6영급": "#bf360c", "무립목지/비산림": "#e0e0e0"}
+
+
+def _forest(ctx, cv, field, colors):
+    from ..analysis import forest as fr
+    eb = _ebox(cv)
+    present = set()
+    for g, a in fr.load(ctx.p5186):
+        k = a.get(field) or fr.NONFOREST
+        gw = to_web(g)
+        if not gw.intersects(eb):
+            continue
+        present.add(k)
+        cv.draw(gw, facecolor=colors.get(k, "#cccccc"), edgecolor="#555555", linewidth=0.3, alpha=0.65, zorder=5)
+    draw_parcel(cv, ctx.pweb, label=False, fill_alpha=0.0)
+    leg = [Patch(fc=colors[k], ec="#555", alpha=0.7, label=k) for k in colors if k in present]
+    leg.append(Patch(fc="none", ec="#e60000", lw=2, label="대상지"))
+    cv.decorate(legend=leg)
+
+
+def map_forest_type(ctx, st, cv):
+    _forest(ctx, cv, "FRTP_NM", FT_COL)
+
+
+def map_forest_age(ctx, st, cv):
+    _forest(ctx, cv, "AGCLS_NM", AG_COL)
+
+
+# ------------------------------------------------------------------ 산줄기
+def map_ridge(ctx: Ctx, st: dict, cv: MapCanvas):
+    from ..analysis import ridge as ridge_mod
+    feats, cfg = ridge_mod.load(ctx.p5186, _radius(cv, ctx))
+    colors = {"백두대간": "#c62828", "정맥": "#1565c0", "지맥": "#7b1fa2"}
+    r = ctx.analysis.get("ridge") or {}
+    cr = r.get("crossing") or []
+    seen_lab = {e["name"] for e in cr}     # 통과 산줄기는 콜아웃으로 표기
+    present = set()
+    for f in feats:
+        g = to_web(f.geom)
+        cls = str(f.get(cfg["cls"], "")).strip()
+        present.add(cls)
+        cv.draw(g, color=colors.get(cls, "#7b1fa2"), linewidth=3.2, zorder=8)
+        name = ridge_mod.clean(gisio.name_of(f, cfg["name"]))
+        clip = g.intersection(_ebox(cv))
+        if name and name not in seen_lab and not clip.is_empty:
+            mid = clip.interpolate(0.5, normalized=True)
+            cv.ax.text(mid.x, mid.y, name, fontsize=12, color="#4a148c", fontweight="bold", zorder=9,
+                       bbox=dict(fc="white", ec="none", alpha=0.75, pad=1))
+            seen_lab.add(name)
+    if cr:
+        e = cr[0]
+        target = next((to_web(f.geom) for f in feats if ridge_mod.clean(gisio.name_of(f, cfg["name"])) == e["name"]
+                       and f.geom.distance(ctx.p5186) < 1), None)
+        if target is not None:
+            pt = target.intersection(ctx.pweb.buffer(200)).representative_point()
+            cv.callout(f"{e['name']}\n(대상지 통과 약 {e['cross_m']:,}m)", (pt.x, pt.y),
+                       (st["callout_dx"], st["callout_dy"]), color="#4a148c", away_from=ctx.center)
+    draw_parcel(cv, ctx.pweb, fs=13)
+    leg = [Line2D([0], [0], color=colors[c], lw=3, label=c) for c in colors if c in present]
+    leg.append(Patch(fc="none", ec="#e60000", lw=2, label="대상지"))
+    cv.decorate(legend=leg)
+
+
+# ------------------------------------------------------------------ 경사도
+def map_slope(ctx: Ctx, st: dict, cv: MapCanvas):
+    from ..analysis import slope as sl
+    pg = None
+    if ctx.opts and (ctx.opts.get("dem_tif") or ctx.opts.get("contour_shp")):
+        b5186 = gisio.reproject(_ebox(cv), WEB, gisio.WORK_CRS).bounds
+        try:
+            pg = sl.precise_grid(b5186, ctx.opts)
+        except Exception:
+            pg = None
+    if pg is not None:
+        xs, ys, S, _src = pg
+        xe = np.append(xs - sl.CELL / 2, xs[-1] + sl.CELL / 2)
+        ye = np.append(ys + sl.CELL / 2, ys[-1] - sl.CELL / 2)
+        XE, YE = np.meshgrid(xe, ye)
+        X, Y = gisio.transformer(gisio.WORK_CRS, WEB).transform(XE, YE)
+        S = np.ma.masked_invalid(S)
+    else:
+        tr = gisio.transformer(WEB, "EPSG:4326")
+        lo0, la0 = tr.transform(cv.extent[0], cv.extent[2])
+        lo1, la1 = tr.transform(cv.extent[1], cv.extent[3])
+        lon_e, lat_e, S = sl.slope_grid((lo0, la0, lo1, la1))
+        LON, LAT = np.meshgrid(lon_e, lat_e)
+        X, Y = gisio.transformer("EPSG:4326", WEB).transform(LON, LAT)
+    colors = ["#2e7d32", "#9ccc65", "#ffee58", "#ffa726", "#ef5350", "#8e0000"]
+    cv.ax.pcolormesh(X, Y, S, cmap=ListedColormap(colors), norm=BoundaryNorm([0, 5, 10, 15, 20, 25, 90], 6),
+                     alpha=0.6, zorder=5, shading="flat")
+    draw_parcel(cv, ctx.pweb, label=False, fill_alpha=0.0)
+    names = ["5° 미만", "5~10°", "10~15°", "15~20°", "20~25°", "25° 이상"]
+    leg = [Patch(fc=c, ec="none", alpha=0.7, label=n) for c, n in zip(colors, names)]
+    leg.append(Patch(fc="none", ec="#e60000", lw=2, label="대상지"))
+    cv.decorate(legend=leg)
+
+
+# ------------------------------------------------------------------ 수질오염총량
+def map_basin(ctx: Ctx, st: dict, cv: MapCanvas):
+    from ..analysis import basin as basin_mod
+    main = ((ctx.analysis.get("basin") or {}).get("main") or {}).get("name")
+    eb = _ebox(cv)
+    for h in basin_mod.load_basins(ctx.p5186, _radius(cv, ctx)):
+        g = to_web(h["_f"].geom)
+        if not g.intersects(eb):
+            continue
+        hit = h["name"] == main
+        cv.draw(g, facecolor="#ffcc80" if hit else "#b3e5fc", edgecolor="#1a237e", linewidth=1.8,
+                alpha=0.45, zorder=5)
+        c = g.intersection(eb).representative_point()
+        if h["name"]:
+            cv.ax.text(c.x, c.y, h["name"], fontsize=15, fontweight="bold", color="#0d1b5e", ha="center", zorder=9,
+                       bbox=dict(fc="white", ec="none", alpha=0.7, pad=1))
+    if main:
+        b = ctx.analysis["basin"]["main"]
+        cv.callout(f"{main}\n({b['label']})", ctx.center, (st["callout_dx"], st["callout_dy"]), fs=15)
+    draw_parcel(cv, ctx.pweb, label=False, fill_alpha=0.0)
+    leg = [Patch(fc="#ffcc80", ec="#1a237e", alpha=0.6, label=f"{main or '해당'} 단위유역"),
+           Patch(fc="#b3e5fc", ec="#1a237e", alpha=0.6, label="인접 단위유역"),
+           Patch(fc="none", ec="#e60000", lw=2, label="대상지")]
+    cv.decorate(legend=leg)
+
+
+# ------------------------------------------------------------------ 수계
+def map_water(ctx: Ctx, st: dict, cv: MapCanvas):
+    from ..analysis import water as wt
+    R = _radius(cv, ctx)
+    eb = _ebox(cv)
+    for f in gisio.load_layer(config.layer("reservoir"), ctx.p5186, R):
+        cv.draw(to_web(f.geom), facecolor="#4fc3f7", edgecolor="#0277bd", linewidth=0.8, alpha=0.8, zorder=6)
+    for f in gisio.load_layer(config.layer("small_river"), ctx.p5186, R):
+        cv.draw(to_web(f.geom), facecolor="#80deea", edgecolor="#00838f", linewidth=0.4, alpha=0.5, zorder=5)
+    labeled = set()
+    try:
+        rivers = wt.river_features(ctx.p5186, R)
+    except Exception:
+        rivers = []
+    for f in rivers:
+        g = to_web(f.geom)
+        cv.draw(g, facecolor="#1565c0", edgecolor="#0d47a1", linewidth=1.2, alpha=0.75, zorder=8)
+        nm = str(f.get("riv_nm", ""))
+        clip = g.intersection(eb)
+        if nm and nm not in labeled and not clip.is_empty:
+            mid = clip.representative_point()
+            cv.ax.text(mid.x, mid.y, f"{nm}\n({f.get('cat_nam', '')})", fontsize=10, color="#0d1b5e",
+                       fontweight="bold", zorder=9, ha="center", bbox=dict(fc="white", ec="none", alpha=0.85, pad=1))
+            labeled.add(nm)
+    w = ctx.analysis.get("water") or {}
+    tgt = w.get("local") or w.get("national")
+    if tgt:
+        g = next((to_web(f.geom) for f in rivers if f.get("riv_nm") == tgt["name"]), None)
+        if g is not None:
+            from shapely.ops import nearest_points
+            pt = nearest_points(g, ctx.pweb)[0]
+            cv.callout(f"{tgt['name']}({tgt['cat']})\n대상지 경계로부터 {_dist_txt(tgt['dist_m'])}", (pt.x, pt.y),
+                       (st["callout_dx"], st["callout_dy"]), fs=11, away_from=ctx.center)
+    draw_parcel(cv, ctx.pweb, fs=13)
+    leg = [Patch(fc="#1565c0", ec="#0d47a1", alpha=0.8, label="국가·지방하천"),
+           Patch(fc="#80deea", ec="#00838f", alpha=0.6, label="소하천구역"),
+           Patch(fc="#4fc3f7", ec="#0277bd", label="저수지·호소"),
+           Patch(fc="none", ec="#e60000", lw=2, label="대상지")]
+    cv.decorate(legend=leg)
+
+
+FUNCS = dict(loc=map_loc, eco=map_eco, forest_type=map_forest_type, forest_age=map_forest_age,
+             ridge=map_ridge, slope=map_slope, basin=map_basin, water=map_water)
+
+
+def render(ctx: Ctx, key: str, settings: dict | None = None) -> str:
+    st = dict(default_settings(ctx)[key])
+    st.update((settings or {}).get(key) or {})
+    cv = _canvas(ctx, key, st)
+    FUNCS[key](ctx, st, cv)
+    ctx.out_dir.mkdir(parents=True, exist_ok=True)
+    path = ctx.out_dir / f"{key}.jpg"
+    cv.save(path)
+    return str(path)
+
+
+def render_all(ctx: Ctx, settings=None, keys=None, progress=None) -> dict:
+    out, errors = {}, {}
+    keys = keys or MAPS
+    for n, k in enumerate(keys):
+        if progress:
+            progress(n / len(keys), f"{MAP_TITLES[k]} 작성 중…")
+        try:
+            out[k] = render(ctx, k, settings)
+        except Exception as e:
+            errors[k] = config.mask(f"{type(e).__name__}: {e}")
+    if progress:
+        progress(1.0, "지도 작성 완료")
+    return {"paths": out, "errors": errors}

@@ -1,0 +1,17 @@
+streamlit==1.67.0
+folium==1.0.0
+streamlit-folium==0.28.1
+shapely==2.2.0
+pyproj==3.8.0
+pyshp==3.1.10
+pyogrio==0.13.0
+rasterio==1.5.2
+scipy==1.18.1
+numpy==2.5.5
+matplotlib==3.11.2
+pillow==13.0.0
+lxml==6.2.1
+PyYAML==6.0.4
+pandas==3.1.1
+pywin32==312
+pymupdf==2.2

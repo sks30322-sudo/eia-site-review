@@ -1,0 +1,508 @@
+"""양식 hwpx 채우기 (기존 build.py 일반화).
+
+- 문단 인덱스 하드코딩 대신 제목 텍스트 앵커로 표를 찾는다.
+- 텍스트 변경 문단은 linesegarray를 다시 계산하고, 같은 셀 뒤 문단 이동·셀/표 높이를 보정한다.
+- 그림은 pic 요소를 새 이미지로 재지정(orgSz/curSz/imgRect/imgClip/imgDim 갱신).
+"""
+from __future__ import annotations
+
+import copy
+import os
+import random
+import re
+import zipfile
+from pathlib import Path
+
+from lxml import etree
+from PIL import Image
+
+NS_HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
+NS_HC = "http://www.hancom.co.kr/hwpml/2011/core"
+HP = "{%s}" % NS_HP
+HC = "{%s}" % NS_HC
+
+# 그림 규격 (hwpunit)
+PIC_W = 44000
+MAXH = {"loc": 59500, "eco": 56500}
+MAXH_DEFAULT = 23500
+
+# 양식 앵커 (제목 문단 텍스트 일부)
+ANCHORS = {
+    "loc": "◎ 대상지 위치도",
+    "eco": "∎ 생태자연도 현황",
+    "forest_type": "∎ 대상지 임상도 현황",
+    "forest_age": "∎ 대상지 영급 현황",
+    "ridge": "∎ 대상지 주변 산줄기 현황",
+    "slope": "∎ 경사도분석",
+    "basin": "∎ 수질오염총량단위유역 현황",
+    "water": "∎ 대상지 주변 수계 현황",
+    "summary_box": "◎ 주요 환경검토 내용 및 종합분석",
+    "summary_table": "∎ 입지검토 종합",
+    "check1": " ① ",
+    "check2": " ② ",
+    "check3": " ③ ",
+    "golf1": "2. 골프장의 중점",
+    "golf2": "3. 골프장의 입지기준",
+}
+# 양식 예시 문구 잔존 검사: 양식 원본의 표지·개요·캡션·①표에서 지명·수치 토큰을 자동 추출
+_PLACE = re.compile(r"[가-힣]+(?:[남북]도|시|군|구|읍|면|리|동|천|강|맥)$|^[가-힣]+[A-Z]$|\d")
+_STOP = {"이격거리", "유하거리", "거리", "지방하천", "국가하천", "소하천", "하천", "산줄기", "지맥", "정맥"}
+
+
+def template_tokens(d: "HwpxReport") -> set[str]:
+    """양식 원본의 '값' 칸(표지·개요 값·캡션·①③표 해당여부 열)에서 지명·수치 토큰 추출."""
+    texts, labels = [], []
+    try:
+        texts.append(txt(d.tbl_containing("환  경  입  지  검  토  서")))
+        for r, c, tc in d.cells(d.tbl_containing("위 치")):
+            (texts if c == 1 and r > 0 else labels).append(txt(tc))
+        for key in ("eco", "forest_type", "forest_age", "ridge", "slope", "basin", "water"):
+            texts.append(txt(d.cell(d.tbl_after(key)[0], 1, 0)))
+        for key in ("check1", "check2", "check3"):
+            t = d.tbl_after(key)[0]
+            allc = d.cells(t)
+            for r, c, tc in allc:
+                last = max(cc for rr, cc, _ in allc if rr == r)
+                (texts if c == last and r > 0 else labels).append(txt(tc))
+    except KeyError:
+        pass
+    label_txt = " ".join(labels)
+    toks = set()
+    for t in texts:
+        for w in re.split(r"[\s(),·․‣“”\"'%:※/]+", t):
+            w = w.strip()
+            if (len(w) >= 2 and _PLACE.search(w) and w not in label_txt and w not in _STOP and "°" not in w
+                    and not re.fullmatch(r"[\d.,~]+|\d+[가-힣]{1,2}", w)):
+                toks.add(w)
+    return toks
+
+
+def txt(e) -> str:
+    return "".join(t.text or "" for t in e.iter(HP + "t"))
+
+
+class HwpxReport:
+    def __init__(self, template: str | Path):
+        self.template = str(template)
+        self.z = zipfile.ZipFile(self.template)
+        self.root = etree.fromstring(self.z.read("Contents/section0.xml"))
+        self.kids = list(self.root)
+        self.modified: list = []          # 텍스트 변경 문단
+        self.pic_paras: list = []         # (문단, 높이)
+        self.new_images: dict[str, str] = {}
+        self.warnings: list[str] = []
+        self._next_img = 1 + max(int(m) for m in re.findall(r'id="image(\d+)"',
+                                                             self.z.read("Contents/content.hpf").decode("utf8")))
+
+    # ------------------------------------------------------------ 탐색
+    def find(self, needle: str, start: int = 0) -> int:
+        for i in range(start, len(self.kids)):
+            if needle in txt(self.kids[i]):
+                return i
+        raise KeyError(f"양식에서 '{needle.strip()}' 문단을 찾을 수 없음")
+
+    def tbl_after(self, key_or_text: str):
+        needle = ANCHORS.get(key_or_text, key_or_text)
+        i = self.find(needle)
+        # 앵커 문단 자체가 표를 포함하지 않으면 다음 표
+        for j in range(i, len(self.kids)):
+            t = next(self.kids[j].iter(HP + "tbl"), None)
+            if t is not None and (j > i or needle not in txt(t)):
+                return t, j
+        raise KeyError(f"'{needle.strip()}' 뒤에 표가 없음")
+
+    def tbl_containing(self, needle: str):
+        for k in self.kids:
+            for t in k.iter(HP + "tbl"):
+                if needle in txt(t):
+                    return t
+        raise KeyError(needle)
+
+    @staticmethod
+    def cells(tbl):
+        out = []
+        for tc in tbl.iter(HP + "tc"):
+            a = tc.find(HP + "cellAddr")
+            out.append((int(a.get("rowAddr")), int(a.get("colAddr")), tc))
+        return out
+
+    def cell(self, tbl, r, c):
+        for rr, cc, tc in self.cells(tbl):
+            if rr == r and cc == c:
+                return tc
+        raise KeyError(f"cell {r},{c}")
+
+    # ------------------------------------------------------------ 텍스트
+    def set_p_text(self, p, text: str):
+        if p not in self.modified:
+            self.modified.append(p)
+        ts = list(p.iter(HP + "t"))
+        if not ts:
+            run = p.find(HP + "run")
+            if run is None:
+                raise ValueError("run 없음")
+            ts = [etree.SubElement(run, HP + "t")]
+        ts[0].text = text
+        for t in ts[1:]:
+            t.text = ""
+
+    def set_cell(self, tbl, r, c, lines):
+        tc = self.cell(tbl, r, c)
+        ps = tc.findall(".//" + HP + "p")
+        if isinstance(lines, str):
+            lines = [lines]
+        lines = list(lines) or [""]
+        while len(ps) < len(lines):
+            n = copy.deepcopy(ps[-1])
+            ps[-1].addnext(n)
+            ps = tc.findall(".//" + HP + "p")
+        for k, p in enumerate(ps):
+            if k < len(lines):
+                self.set_p_text(p, lines[k])
+            else:
+                p.getparent().remove(p)
+
+    def set_slots(self, tbl, r, c, slots: list[str]):
+        """비어있지 않은 문단만 순서대로 교체(빈 줄 정렬 유지). 줄 수가 늘면 뒤의 빈 문단을 그만큼 제거."""
+        tc = self.cell(tbl, r, c)
+        ps = tc.findall(".//" + HP + "p")
+        filled = [p for p in ps if txt(p).strip()]
+        for k, p in enumerate(filled):
+            if k < len(slots):
+                self.set_p_text(p, slots[k])
+                extra = self._line_count(p) - self._seg_count(p)
+                nxt = p.getnext()
+                while extra > 0 and nxt is not None and not txt(nxt).strip():
+                    rm, nxt = nxt, nxt.getnext()
+                    rm.getparent().remove(rm)
+                    extra -= 1
+            else:
+                self.set_p_text(p, "")
+        if len(slots) > len(filled):
+            self.warnings.append(f"슬롯 초과: {len(slots) - len(filled)}개 문구 누락 (r{r}c{c})")
+
+    def set_by_label(self, tbl, label: str, value, col: int = -1) -> bool:
+        """label을 포함하는 셀 중 텍스트가 가장 짧은 셀(=해당 항목 행)의 마지막 열에 값 기입."""
+        allc = self.cells(tbl)
+        cands = []
+        for r, c, tc in allc:
+            t = txt(tc).replace("\n", "")
+            if label in t:
+                row = [x for x in allc if x[0] == r]
+                target = row[-1] if col == -1 else [x for x in row if x[1] == col][0]
+                if target[2] is not tc:
+                    cands.append((len(t), target))
+        if not cands:
+            self.warnings.append(f"라벨 없음: {label[:40]}")
+            return False
+        target = min(cands, key=lambda x: x[0])[1]
+        self.set_cell(tbl, target[0], target[1], value)
+        return True
+
+    # ------------------------------------------------------------ 종합분석 박스 (행 가변)
+    def set_box(self, tbl, blocks: list[dict]):
+        """blocks=[{'head':..., 'body':[...]}]. 양식 0행(제목)/1행(본문) 스타일을 복제."""
+        trs = tbl.findall(HP + "tr")
+        head_t, body_t = copy.deepcopy(trs[0]), copy.deepcopy(trs[1])
+        anchor_idx = list(tbl).index(trs[0])
+        for tr in trs:
+            tbl.remove(tr)
+        rows = []
+        for b in blocks:
+            for tpl, val in ((head_t, [b.get("head", "")]), (body_t, b.get("body") or [""])):
+                tr = copy.deepcopy(tpl)
+                rows.append((tr, val))
+        for n, (tr, val) in enumerate(rows):
+            tbl.insert(anchor_idx + n, tr)
+            tc = tr.find(HP + "tc")
+            tc.find(HP + "cellAddr").set("rowAddr", str(n))
+        tbl.set("rowCnt", str(len(rows)))
+        for n, (tr, val) in enumerate(rows):
+            self.set_cell(tbl, n, 0, val)
+        self._fix_tbl_height(tbl)
+
+    # ------------------------------------------------------------ 그림
+    def _new_img_id(self) -> str:
+        i = f"image{self._next_img}"
+        self._next_img += 1
+        return i
+
+    def retarget_pic(self, pic, jpg: str, max_h: int) -> int:
+        im = Image.open(jpg)
+        asp = im.width / im.height
+        Wd, Ht = PIC_W, int(round(PIC_W / asp))
+        if Ht > max_h:
+            Ht, Wd = max_h, int(round(max_h * asp))
+
+        def sa(tag, **kw):
+            e = pic.find(HP + tag)
+            for k, v in kw.items():
+                e.set(k, str(v))
+        sa("orgSz", width=Wd, height=Ht)
+        sa("curSz", width=Wd, height=Ht)
+        rot = pic.find(HP + "rotationInfo")
+        rot.set("centerX", str(Wd // 2))
+        rot.set("centerY", str(Ht // 2))
+        for ch in pic.find(HP + "renderingInfo"):
+            tg = etree.QName(ch).localname
+            if tg == "transMatrix":
+                ch.set("e3", "0")
+                ch.set("e6", "0")
+            if tg == "scaMatrix":
+                for a, v in (("e1", "1"), ("e5", "1"), ("e3", "0"), ("e6", "0")):
+                    ch.set(a, v)
+        for ch in pic.find(HP + "imgRect"):
+            n = etree.QName(ch).localname
+            x, y = {"pt0": (0, 0), "pt1": (Wd, 0), "pt2": (Wd, Ht), "pt3": (0, Ht)}[n]
+            ch.set("x", str(x))
+            ch.set("y", str(y))
+        DW, DH = im.width * 75, im.height * 75
+        sa("imgClip", left=0, right=DW, top=0, bottom=DH)
+        sa("imgDim", dimwidth=DW, dimheight=DH)
+        nid = self._new_img_id()
+        pic.find(HC + "img").set("binaryItemIDRef", nid)
+        sa("sz", width=Wd, height=Ht)
+        pos = pic.find(HP + "pos")
+        pos.set("treatAsChar", "1")
+        pos.set("vertOffset", "0")
+        pos.set("horzOffset", "0")
+        off = pic.find(HP + "offset")
+        off.set("x", "0")
+        off.set("y", "0")
+        sc = pic.find(HP + "shapeComment")
+        if sc is not None:
+            sc.text = "지도 이미지: " + os.path.basename(jpg)
+        self.new_images[nid] = jpg
+        return Ht
+
+    def set_image(self, key: str, jpg: str, donor_pic_para=None):
+        """앵커 뒤 표 (0,0) 셀의 그림 교체. 그림이 없으면 donor 문단을 복제해 넣는다."""
+        tbl, _ = self.tbl_after(key)
+        pic = next(tbl.iter(HP + "pic"), None)
+        if pic is None:
+            if donor_pic_para is None:
+                self.warnings.append(f"{key}: 그림 자리 없음")
+                return
+            tc = self.cell(tbl, 0, 0)
+            p0 = tc.find(".//" + HP + "p")
+            newp = copy.deepcopy(donor_pic_para)
+            pic = next(newp.iter(HP + "pic"))
+            pic.set("id", str(random.randint(10 ** 9, 2 * 10 ** 9)))
+            pic.set("instid", str(random.randint(10 ** 8, 10 ** 9)))
+            p0.addprevious(newp)
+            p0.getparent().remove(p0)
+        ht = self.retarget_pic(pic, jpg, MAXH.get(key, MAXH_DEFAULT))
+        p = pic.getparent().getparent()
+        self.pic_paras.append((p, ht))
+        tc0 = sorted(self.cells(tbl), key=lambda x: x[0])[0][2]
+        tc0.find(HP + "cellSz").set("height", str(ht + 700))
+        self._fix_tbl_height(tbl)
+
+    def pic_para(self, key):
+        tbl, _ = self.tbl_after(key)
+        pic = next(tbl.iter(HP + "pic"), None)
+        return None if pic is None else pic.getparent().getparent()
+
+    def set_page_break(self, key: str, on=True):
+        i = self.find(ANCHORS.get(key, key))
+        self.kids[i].set("pageBreak", "1" if on else "0")
+
+    # ------------------------------------------------------------ 줄 배치 (build.py)
+    @staticmethod
+    def _cw(ch, h):
+        if ch == " ":
+            return 0.32 * h
+        if ord(ch) < 128:
+            return (0.55 if ch.isalnum() else 0.35) * h
+        return 1.0 * h
+
+    def _layout(self, p):
+        la = p.find(HP + "linesegarray")
+        segs = la.findall(HP + "lineseg") if la is not None else []
+        if not segs:
+            return None
+        f = dict(segs[0].attrib)
+        h, width, text = int(f["textheight"]), int(f["horzsize"]), txt(p)
+        lines, start, acc = [], 0, 0.0
+        for idx, ch in enumerate(text):
+            w = self._cw(ch, h)
+            if acc + w > width and idx > start:
+                lines.append(start)
+                start, acc = idx, 0.0
+            acc += w
+        lines.append(start)
+        return la, f, lines
+
+    def _seg_count(self, p):
+        la = p.find(HP + "linesegarray")
+        return len(la.findall(HP + "lineseg")) if la is not None else 1
+
+    def _line_count(self, p):
+        r = self._layout(p)
+        return len(r[2]) if r else 1
+
+    def _relayout(self):
+        for p in self.modified:
+            r = self._layout(p)
+            if r is None:
+                continue
+            la, f, lines = r
+            v0 = int(f["vertpos"])
+            for sg in list(la):
+                la.remove(sg)
+            for k, st in enumerate(lines):
+                e = etree.SubElement(la, HP + "lineseg")
+                for a, v in f.items():
+                    e.set(a, v)
+                e.set("textpos", str(st))
+                e.set("vertpos", str(v0 + k * (int(f["vertsize"]) + int(f["spacing"]))))
+        seen = []
+        for p in self.modified:
+            sl = p.getparent()
+            while sl is not None and sl.tag != HP + "subList":
+                sl = sl.getparent()
+            if sl is None or sl in seen:
+                continue
+            seen.append(sl)
+            cur = 0
+            for q in sl.findall(HP + "p"):
+                la = q.find(HP + "linesegarray")
+                segs = la.findall(HP + "lineseg") if la is not None else []
+                if not segs:
+                    continue
+                v0 = int(segs[0].get("vertpos"))
+                delta = max(cur, v0) - v0
+                for sg in segs:
+                    sg.set("vertpos", str(int(sg.get("vertpos")) + delta))
+                last = segs[-1]
+                cur = int(last.get("vertpos")) + int(last.get("vertsize")) + int(last.get("spacing"))
+            tc = sl.getparent()
+            span = tc.find(HP + "cellSpan")
+            if span is not None and span.get("rowSpan") != "1":
+                continue
+            cs = tc.find(HP + "cellSz")
+            mar = tc.find(HP + "cellMargin")
+            m = (int(mar.get("top")) + int(mar.get("bottom"))) if mar is not None else 282
+            want = cur + m + 100
+            if want > int(cs.get("height")):
+                tr = tc.getparent()
+                for c2 in tr.findall(HP + "tc"):
+                    s2 = c2.find(HP + "cellSz")
+                    s2.set("height", str(max(int(s2.get("height")), want)))
+                self._fix_tbl_height(tr.getparent())
+        for p, ht in self.pic_paras:
+            for ls in p.findall(HP + "linesegarray"):
+                p.remove(ls)
+            la = etree.SubElement(p, HP + "linesegarray")
+            e = etree.SubElement(la, HP + "lineseg")
+            for a, v in dict(textpos="0", vertpos="0", vertsize=str(ht), textheight=str(ht),
+                             baseline=str(int(ht * 0.85)), spacing="0", horzpos="0", horzsize="44335",
+                             flags="393216").items():
+                e.set(a, v)
+
+    @staticmethod
+    def _fix_tbl_height(tbl):
+        tot = sum(max(int(c.find(HP + "cellSz").get("height")) for c in tr.findall(HP + "tc"))
+                  for tr in tbl.findall(HP + "tr"))
+        tbl.find(HP + "sz").set("height", str(tot))
+
+    # ------------------------------------------------------------ 저장
+    def save(self, out: str | Path, preview_text: str = "", tokens: set | None = None, exclude: str = "") -> dict:
+        self._relayout()
+        xml = etree.tostring(self.root, xml_declaration=True, encoding="UTF-8", standalone=True).decode("utf8")
+        body = txt(self.root)
+        residual = sorted(w for w in (tokens or set()) if w in body and w not in exclude)
+        if "??" in body:
+            residual.append("??")
+        refs = set(re.findall(r'binaryItemIDRef="([^"]+)"', xml))
+        hpf = self.z.read("Contents/content.hpf").decode("utf8")
+        drop = []
+        for m in re.finditer(r'<opf:item id="(image\d+)" href="([^"]+)"[^>]*/>', hpf):
+            if m.group(1) not in refs:
+                drop.append(m.group(2))
+                hpf = hpf.replace(m.group(0), "")
+        items = "".join(f'<opf:item id="{k}" href="BinData/{k}.jpg" media-type="image/jpg" isEmbeded="1"/>'
+                        for k in self.new_images)
+        hpf = hpf.replace("</opf:manifest>", items + "</opf:manifest>")
+        out = Path(out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_suffix(".tmp")
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zo:
+            for info in self.z.infolist():
+                n = info.filename
+                if n in drop or n == "Preview/PrvImage.png":
+                    continue
+                data = self.z.read(n)
+                if n == "Contents/section0.xml":
+                    data = xml.encode("utf8")
+                elif n == "Contents/content.hpf":
+                    data = hpf.encode("utf8")
+                elif n == "Preview/PrvText.txt":
+                    data = preview_text.encode("utf8")
+                zi = zipfile.ZipInfo(n, date_time=info.date_time)
+                zi.compress_type = zipfile.ZIP_STORED if n == "mimetype" else zipfile.ZIP_DEFLATED
+                zo.writestr(zi, data)
+            for k, p in self.new_images.items():
+                zo.write(p, f"BinData/{k}.jpg")
+        os.replace(tmp, out)
+        return {"path": str(out), "size": out.stat().st_size, "residual": residual, "warnings": self.warnings}
+
+
+# ====================================================================== 내용 적용
+def build(template, content: dict, images: dict, out, project_type: str = "golf") -> dict:
+    """content: rules.engine이 만든(그리고 사용자가 편집한) 문구, images: {map_key: jpg}."""
+    d = HwpxReport(template)
+    tokens = template_tokens(d)
+    c = content
+    # 표지
+    t = d.tbl_containing("환  경  입  지  검  토  서")
+    d.set_cell(t, 0, 0, c["title"])
+    di = next(i for i, k in enumerate(d.kids) if re.fullmatch(r"\s*\d{4}\.\s*\d{1,2}\s*", txt(k)))
+    d.set_p_text(d.kids[di], c["date"])
+    # 개요
+    t = d.tbl_containing("위 치")
+    d.set_by_label(t, "위 치", "  " + c["overview"]["위치"])
+    d.set_by_label(t, "규 모", "  ․ " + c["overview"]["규모"])
+    # 종합분석 박스 / 입지검토 종합표
+    t, _ = d.tbl_after("summary_box")
+    d.set_box(t, c["summary_box"])
+    if sum(1 + len(b.get("body") or []) for b in c["summary_box"]) > 7:   # 박스가 길면 종합표를 다음 쪽으로
+        d.set_page_break("summary_table")
+    t, _ = d.tbl_after("summary_table")
+    for row in c["summary_table"]:
+        for r, cc, tc in d.cells(t):
+            if cc == 0 and row["label"] in txt(tc):
+                d.set_cell(t, r, 1, row["ox"])
+                d.set_cell(t, r, 2, row["text"])
+                break
+        else:
+            d.warnings.append(f"종합표 라벨 없음: {row['label']}")
+    # 중점검토 ①②③
+    for key in ("check1", "check2", "check3"):
+        t, _ = d.tbl_after(key)
+        for item in c[key]:
+            d.set_by_label(t, item["label"], item["value"])
+    # 골프장 전용 표
+    if project_type == "golf":
+        t, _ = d.tbl_after("golf1")
+        for r, slots in c["golf1"].items():
+            d.set_slots(t, int(r), 1, slots)
+        t, _ = d.tbl_after("golf2")
+        for r, slots in c["golf2"].items():
+            d.set_slots(t, int(r), 1, slots)
+    # 캡션
+    for key, cap in c["captions"].items():
+        t, _ = d.tbl_after(key)
+        d.set_cell(t, 1, 0, cap)
+    # 그림
+    donor = d.pic_para("basin")
+    donor = copy.deepcopy(donor) if donor is not None else None
+    for key, jpg in images.items():
+        if jpg and os.path.exists(jpg):
+            d.set_image(key, jpg, donor)
+        else:
+            d.warnings.append(f"지도 없음: {key}")
+    d.set_page_break("forest_type")
+    prv = "\n".join(c["title"]) + "\n" + c["date"] + "\n"
+    import json as _json
+    return d.save(out, prv, tokens, exclude=_json.dumps(c, ensure_ascii=False))

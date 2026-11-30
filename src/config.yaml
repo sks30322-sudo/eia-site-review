@@ -1,0 +1,59 @@
+# 환경입지검토 프로그램 — 레이어 레지스트리 (PC별 경로는 settings.json)
+# path: NAS 루트(nas_root) 기준 상대경로. 목록이면 앞에서부터 존재하는 경로 사용.
+# api: V-World 데이터 API 코드 (NAS 대신 API로 조회)
+
+font: "Malgun Gothic"
+
+layers:
+  eco_glob: "생태자연도/*/*.shp"          # 시도별 생태자연도 (NAS에 업로드 필요), bbox로 자동 선택
+  eco_field: eczmGr
+
+  ridge: {path: "산줄기/신산경도.shp", enc: cp949, name: 소분류, cls: 대분류}
+
+  basins:   # 수질오염총량 단위유역
+    - {path: "수질오염총량관리지역/수질오염총량단위유역/삽교호유역도.shp", enc: utf-8, name: auto, label: 삽교호 수계}
+    - {path: "수질오염총량관리지역/수질오염총량단위유역/진위단위유역도.shp", enc: utf-8, name: auto, label: 진위천 수계}
+    - {path: "수질오염총량관리지역/수질오염총량단위유역/(금강수계)_4단계유역도/geum_step4_basin.shp", enc: cp949, name: BASIN, crs: "EPSG:5181", label: 금강 수계}
+    - {path: "수질오염총량관리지역/수질오염총량단위유역/한강수계 단위유역.shp", enc: utf-8, name: SW_NAME, label: 한강 수계}
+    - {path: "수질오염총량관리지역/수질오염총량단위유역/(낙동강수계)_4단계유역도/nd_step4_basin.shp", enc: cp949, name: BASIN, crs: "EPSG:5181", label: 낙동강 수계}
+    - {path: "수질오염총량관리지역/수질오염총량단위유역/(영산강섬진강수계)_4단계유역도/ys_step4_basin.shp", enc: cp949, name: BASIN, crs: "EPSG:5181", label: 영산강·섬진강 수계}
+
+  special:  # 팔당·대청호 특별대책지역 (특대유역 경계로 근사)
+    - {path: "수질오염총량관리지역/수질오염총량단위유역/(한강수계)_2단계유역도/han_step2_특대유역.shp", enc: cp949, name: 특대유역, crs: "EPSG:5181", label: 팔당호 특별대책지역}
+    - {path: "수질오염총량관리지역/수질오염총량단위유역/(금강수계)_4단계유역도/geum_step4_특대유역.shp", enc: cp949, name: 특대유역, crs: "EPSG:5181", label: 대청호 특별대책지역}
+
+  protect:  # 보호지역 최근접 이격거리
+    wetland:        {path: "각종 보호지역 shp/습지보호지역.shp", enc: utf-8, name: ORIG_NAME, title: 습지보호지역}
+    wetland_sido:   {path: "각종 보호지역 shp/시도습지보호지역.shp", enc: utf-8, name: ORIG_NAME, title: 시도습지보호지역}
+    wildlife:       {path: "각종 보호지역 shp/야생생물보호구역.shp", enc: utf-8, name: ORIG_NAME, title: 야생생물보호구역}
+    wildlife_sp:    {path: "각종 보호지역 shp/야생생물특별보호구역.shp", enc: utf-8, name: ORIG_NAME, title: 야생생물특별보호구역}
+    park:           {path: "각종 보호지역 shp/자연공원.shp", enc: utf-8, name: ORIG_NAME, title: 자연공원}
+    eco_landscape:  {path: "각종 보호지역 shp/시도생태경관보전지역.shp", enc: utf-8, name: ORIG_NAME, title: 생태경관보전지역}
+    forest_gene:    {path: "각종 보호지역 shp/산림유전자보호구역 지정현황/산림유전자원보호구역.shp", enc: utf-8, name: ORIG_NAME, title: 산림유전자원보호구역}
+    water_source:   {path: "각종 보호지역 shp/상수원보호구역.shp", enc: utf-8, name: ORIG_NAME, title: 상수원보호구역}
+    riparian:       {path: "각종 보호지역 shp/수변구역.shp", enc: cp949, name: ALIAS, title: 수변구역}
+    fishery:        {path: "각종 보호지역 shp/수산자원보호구역.shp", enc: utf-8, name: ORIG_NAME, title: 수산자원보호구역}
+    migratory:      {path: "각종 보호지역 shp/철새도래지.shp", enc: cp949, name: HBTT_NM, title: 철새도래지}
+    census:
+      path:
+        - "00_Shared GIS Data/겨울철새 동시 센서스/동시센서스지도_업로드_최종231개소_20250103.shp"
+        - "각종 보호구역 지정현황/겨울철새 동시 센서스/동시센서스지도_업로드_최종231개소_20250103.shp"
+      enc: cp949
+      name: Name
+      title: 겨울철 조류 동시센서스 지역
+    inland_wetland: {path: "국립생태원_내륙습지 공간데이터 및 속성정보_20220720/Wetlands_Inventory_2,704_EPSG5186.shp", enc: utf-8, name: NAME, title: 내륙습지}
+    baekdu:         {path: "각종 보호지역 shp/백두대간 보호지역/백두대간 보호지역.shp", enc: utf-8, name: ALIAS, title: 백두대간 보호지역}
+    heritage:       {api: LT_C_UO301, name: uname, title: 국가유산보호구역, radius: 5000}
+
+  small_river: {path: "하천관련/하천/소하천.shp", enc: utf-8, name: ALIAS}
+  reservoir:   {path: "하천관련/하천수계도/N3A_E0032111/N3A_E0032111.shp", enc: cp949}
+  forest_gdb:  "임상도/TB_FGDI_FS_IM5000.gdb"
+
+radius:
+  protect: 30000
+  ridge: 25000
+  water: 6000
+  reservoir: 5000
+
+dem:
+  srtm_url: "https://s3.amazonaws.com/elevation-tiles-prod/skadi/{ns}/{tile}.hgt.gz"
