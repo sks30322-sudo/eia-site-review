@@ -41,7 +41,8 @@ def _api_feats(cfg, p5186, R) -> list[gisio.Feature]:
             if any(str(f.attrs.get(k, "")).strip() not in vals for k, vals in flt.items()):
                 continue
             if isinstance(names, str):          # "{sigg_name} {uname}" 형식
-                nm = " ".join(names.format_map(_Blank(f.attrs)).split())
+                ws = names.format_map(_Blank(f.attrs)).split()
+                nm = " ".join(w for i, w in enumerate(ws) if i == 0 or w != ws[i - 1])   # '세종시 세종시' 중복 제거
             else:
                 nm = next((str(f.attrs[k]).strip() for k in names if str(f.attrs.get(k) or "").strip()), "")
             f.attrs["_name"] = nm

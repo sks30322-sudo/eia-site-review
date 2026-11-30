@@ -40,6 +40,30 @@ def settings_panel():
             st.rerun()
 
 
+def output_folder_block():
+    """결과 저장 폴더 표시·변경 (윈도우 폴더 선택 창)."""
+    cur = str(config.output_dir())
+    st.caption("💾 결과 저장 폴더")
+    st.code(cur, language=None, wrap_lines=True)
+    c1, c2 = st.columns(2)
+    if c1.button("폴더 선택", use_container_width=True, key="pick_out"):
+        path = None
+        try:
+            from eia import winui
+            path = winui.pick_folder("검토서 결과를 저장할 폴더를 선택하세요", cur)
+        except Exception as e:
+            st.error(f"폴더 선택 창을 열 수 없습니다: {e}  — ⚙️ 설정에서 경로를 직접 입력하세요.")
+        if path and os.path.normcase(path) != os.path.normcase(cur):
+            config.save_settings({"output_dir": path})
+            st.session_state.pop("pj", None)          # 새 폴더의 프로젝트 목록으로 전환
+            st.session_state.pop("diag", None)
+            st.toast(f"결과 저장 폴더 변경: {path}")
+            st.rerun()
+    if c2.button("폴더 열기", use_container_width=True, key="open_out"):
+        Path(cur).mkdir(parents=True, exist_ok=True)
+        os.startfile(cur)
+
+
 def diag():
     if "diag" not in st.session_state:
         st.session_state["diag"] = config.diagnostics()
@@ -77,6 +101,7 @@ def save_upload(up, sub="inputs") -> str:
 # ====================================================================== 사이드바
 with st.sidebar:
     st.header("🗂️ 프로젝트")
+    output_folder_block()
     sites = Project.list_sites()
     mode = st.radio("선택", ["기존 프로젝트", "새 프로젝트"], horizontal=True,
                     index=0 if sites else 1, label_visibility="collapsed")
@@ -92,6 +117,8 @@ with st.sidebar:
     else:
         name = st.text_input("대상지명(결과 폴더명)", placeholder="예: ○○군 ○○면 ○○리")
         ptype = st.selectbox("사업 유형", list(PROJECT_TYPES), format_func=PROJECT_TYPES.get)
+        if name.strip():
+            st.caption(f"저장 위치: `{config.output_dir(name.strip())}`")
         if st.button("만들기", type="primary", use_container_width=True, disabled=not name.strip()):
             p = Project(site=name.strip(), project_type=ptype,
                         date=dt.date.today().strftime("%Y. %m").replace(". 0", ". "))
