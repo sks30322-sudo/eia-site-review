@@ -239,5 +239,5 @@ def diagnostics() -> list[tuple[str, bool, str]]:
         p = gis_path(rel)
         out.append((key, p.exists(), str(p)))
     o = output_dir()
-    out.append(("결과 저장 폴더", True, str(o)))
+    out.append(("입지검토서 저장 위치", True, str(o)))
     return out

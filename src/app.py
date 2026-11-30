@@ -29,7 +29,7 @@ def settings_panel():
         key = st.text_input("V-World API 키 파일", s["vworld_key_file"],
                             help="{nas_root} 는 NAS 공유 폴더로 바뀝니다")
         tpl = st.text_input("검토서 양식(hwpx)", s["template"])
-        out = st.text_input("결과 저장 폴더", s["output_dir"])
+        out = st.text_input("입지검토서 저장 위치", s["output_dir"])
         inp = st.text_input("대상지 자료 폴더(선택, shp 목록용)", s.get("input_dir", ""))
         upd = st.checkbox("시작할 때 업데이트 확인", s.get("check_updates", True))
         if st.form_submit_button("설정 저장", type="primary"):
@@ -41,23 +41,23 @@ def settings_panel():
 
 
 def output_folder_block():
-    """결과 저장 폴더 표시·변경 (윈도우 폴더 선택 창)."""
+    """입지검토서 저장 위치 표시·변경 (윈도우 폴더 선택 창)."""
     cur = str(config.output_dir())
-    st.caption("💾 결과 저장 폴더")
+    st.markdown("**💾 입지검토서 저장 위치 지정**")
     st.code(cur, language=None, wrap_lines=True)
     c1, c2 = st.columns(2)
     if c1.button("폴더 선택", use_container_width=True, key="pick_out"):
         path = None
         try:
             from eia import winui
-            path = winui.pick_folder("검토서 결과를 저장할 폴더를 선택하세요", cur)
+            path = winui.pick_folder("입지검토서를 저장할 위치를 선택하세요", cur)
         except Exception as e:
             st.error(f"폴더 선택 창을 열 수 없습니다: {e}  — ⚙️ 설정에서 경로를 직접 입력하세요.")
         if path and os.path.normcase(path) != os.path.normcase(cur):
             config.save_settings({"output_dir": path})
             st.session_state.pop("pj", None)          # 새 폴더의 프로젝트 목록으로 전환
             st.session_state.pop("diag", None)
-            st.toast(f"결과 저장 폴더 변경: {path}")
+            st.toast(f"입지검토서 저장 위치 변경: {path}")
             st.rerun()
     if c2.button("폴더 열기", use_container_width=True, key="open_out"):
         Path(cur).mkdir(parents=True, exist_ok=True)
@@ -101,7 +101,6 @@ def save_upload(up, sub="inputs") -> str:
 # ====================================================================== 사이드바
 with st.sidebar:
     st.header("🗂️ 프로젝트")
-    output_folder_block()
     sites = Project.list_sites()
     mode = st.radio("선택", ["기존 프로젝트", "새 프로젝트"], horizontal=True,
                     index=0 if sites else 1, label_visibility="collapsed")
@@ -125,6 +124,8 @@ with st.sidebar:
             st.session_state["pj"] = p
             p.save()
             st.rerun()
+    st.divider()
+    output_folder_block()
     st.divider()
     with st.expander("⚙️ 설정 · 자료 점검", expanded=not all(ok for _, ok, _ in diag())):
         show_diag(diag())
