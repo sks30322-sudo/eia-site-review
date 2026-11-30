@@ -68,6 +68,16 @@ layers:
       title: 겨울철 조류 동시센서스 지역
     inland_wetland: {path: "국립생태원_내륙습지 공간데이터 및 속성정보_20220720/Wetlands_Inventory_2,704_EPSG5186.shp", enc: utf-8, name: NAME, title: 내륙습지}
 
+  # 산사태위험지도 (생활안전지도 WMS, 키: NAS API Key 폴더). 색 → 등급 대응 (5등급은 그려지지 않음)
+  landslide:
+    url: "http://safemap.go.kr/openapi2/IF_0046_WMS"
+    colors:
+      "1": [[255, 0, 0], [220, 16, 16]]     # 220,16,16 은 공식 범례 미확인 → 보수적으로 1등급에 포함
+      "2": [[255, 200, 0]]
+      "3": [[182, 255, 143]]
+      "4": [[51, 195, 255]]
+    cell_m: 5                               # 분석 해상도(m/픽셀)
+
   small_river: {path: "하천관련/하천/소하천.shp", enc: utf-8, name: ALIAS}
   reservoir:   {path: "하천관련/하천수계도/N3A_E0032111/N3A_E0032111.shp", enc: cp949}
   forest_gdb:  "임상도/TB_FGDI_FS_IM5000.gdb"

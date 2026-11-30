@@ -26,6 +26,7 @@ DEFAULTS = {
     "fallback_root": "",                       # NAS에 없는 자료를 찾을 보조 폴더(선택)
     "vworld_key_file": r"{nas_root}\API Key\브이월드_회사계정_www.vworld.kr_건물통합정보.txt",
     "eco_key_file": r"{nas_root}\API Key\공공테이터포털_회사계정_data.go.kr_생태자연도.txt",
+    "landslide_key_file": r"{nas_root}\API Key\생활안전정보_safemap.go.kr_산사태위험지도.txt",
     "template": r"{nas_root}\..\00_자동화 보고서 양식\입지검토서 양식.hwpx",          # 골프장
     "template_general": r"{nas_root}\..\00_자동화 보고서 양식\2_입지검토 작성예시\일반사업_입지검토.hwpx",
     "template_solar": r"{nas_root}\..\00_자동화 보고서 양식\2_입지검토 작성예시\육상태양광_입지검토.hwpx",
@@ -213,7 +214,7 @@ def api_key(name: str) -> str:
 
 
 def mask(text: str) -> str:
-    for n in ("vworld", "eco"):
+    for n in ("vworld", "eco", "landslide"):
         try:
             k = api_key(n)
             if k:
@@ -237,6 +238,11 @@ def diagnostics() -> list[tuple[str, bool, str]]:
         out.append(("V-World API 키", bool(k), "키 파일 읽기 성공"))
     except Exception as e:
         out.append(("V-World API 키", False, str(e)))
+    try:
+        api_key("landslide")
+        out.append(("산사태위험지도 API 키", True, "생활안전지도 WMS (육상태양광)"))
+    except Exception as e:
+        out.append(("산사태위험지도 API 키", False, str(e)))
     for pt, lab in TYPE_LABELS.items():
         t = template_path(pt)
         out.append((f"양식({lab})", t.exists(), str(t)))

@@ -342,12 +342,14 @@ class HwpxReport:
     def set_image(self, key: str, jpg: str, donor_pic_para=None, anchor=("", 0)):
         """앵커 뒤 표 (0,0) 셀의 그림 교체. 그림이 없으면 donor 문단을 복제해 넣는다.
         셀에 그림이 여러 개면(예시의 범례 그림 등) 첫 그림만 남기고 나머지는 지운다."""
-        tbl, _ = self.tbl_after(*anchor)
+        tbl, j = self.tbl_after(*anchor)
         pics = list(self.cell(tbl, 0, 0).iter(HP + "pic"))
-        for extra in pics[1:]:
-            par = extra.getparent()
-            par.remove(extra)
-        pic = pics[0] if pics else None
+        keep = pics[0] if pics else None
+        # 예시의 범례 그림 등 다른 그림 제거 (표 안 + 표를 담은 문단에 떠 있는 그림)
+        for extra in list(self.kids[j].iter(HP + "pic")):
+            if extra is not keep:
+                extra.getparent().remove(extra)
+        pic = keep
         if pic is None:
             if donor_pic_para is None:
                 self.warnings.append(f"{key}: 그림 자리 없음")

@@ -14,13 +14,15 @@ STEPS = [
     ("water", "하천·저수지"),
     ("forest", "임상도"),
     ("slope", "경사도"),
+    ("landslide", "산사태위험지도"),
 ]
 
 
 def run(parcel4326, steps=None, progress=None, prev: dict | None = None, opts: dict | None = None) -> dict:
     """steps: 실행할 항목 키 목록(None이면 전체). prev의 다른 항목은 유지."""
-    from . import basin, eco, forest, protect, ridge, slope, water
-    mods = dict(eco=eco, ridge=ridge, basin=basin, protect=protect, water=water, forest=forest, slope=slope)
+    from . import basin, eco, forest, landslide, protect, ridge, slope, water
+    mods = dict(eco=eco, ridge=ridge, basin=basin, protect=protect, water=water, forest=forest, slope=slope,
+                landslide=landslide)
     p = to_work(parcel4326)
     out = dict(prev or {})
     todo = [s for s in STEPS if steps is None or s[0] in steps]

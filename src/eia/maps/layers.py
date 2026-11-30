@@ -375,13 +375,32 @@ def map_census(ctx: Ctx, st: dict, cv: MapCanvas):
 
 
 # ------------------------------------------------------------------ 산사태위험지도 (자료 연동 전: 안내 그림)
+LS_COLORS = {"1": "#ff0000", "2": "#ffc800", "3": "#b6ff8f", "4": "#33c3ff"}
+
+
 def map_landslide(ctx: Ctx, st: dict, cv: MapCanvas):
-    draw_parcel(cv, ctx.pweb, fs=14)
-    x, y = cv.rel(0.5, 0.88)
-    cv.ax.text(x, y, "산사태위험지도(산림청 산사태정보시스템)에서 등급 확인 후 교체 필요",
-               fontsize=15, fontweight="bold", color="#b71c1c", ha="center", va="center", zorder=60,
-               bbox=dict(fc="white", ec="#b71c1c", alpha=0.95, pad=6))
-    cv.decorate(legend=[Patch(fc="none", ec="#e60000", lw=2, label="대상지")])
+    """생활안전지도 산사태위험지도(WMS, EPSG:4326)를 배경지도 위에 겹친다."""
+    from ..analysis import landslide as ls
+    tr = gisio.transformer(WEB, "EPSG:4326")
+    lo0, la0 = tr.transform(cv.extent[0], cv.extent[2])
+    lo1, la1 = tr.transform(cv.extent[1], cv.extent[3])
+    w, h = ls.grid_size((lo0, la0, lo1, la1), 3.0)
+    try:
+        img = ls.fetch((lo0, la0, lo1, la1), w, h)
+        # 경위도 격자 → 웹메르카토르: 좁은 범위라 위도 방향 선형 근사 오차는 무시할 수준
+        cv.ax.imshow(np.asarray(img), extent=cv.extent, origin="upper", alpha=0.75, zorder=5,
+                     interpolation="nearest")
+        ok = True
+    except Exception as e:
+        x, y = cv.rel(0.5, 0.88)
+        cv.ax.text(x, y, f"산사태위험지도 조회 실패 — 확인 필요\n{str(e)[:60]}", fontsize=13, fontweight="bold",
+                   color="#b71c1c", ha="center", va="center", zorder=60,
+                   bbox=dict(fc="white", ec="#b71c1c", alpha=0.95, pad=6))
+        ok = False
+    draw_parcel(cv, ctx.pweb, fs=14, fill_alpha=0.0)
+    leg = ([Patch(fc=c, ec="none", alpha=0.85, label=f"{g}등급") for g, c in LS_COLORS.items()] if ok else [])
+    leg.append(Patch(fc="none", ec="#e60000", lw=2, label="대상지"))
+    cv.decorate(legend=leg, legend_title="산사태위험등급")
 
 
 FUNCS = dict(loc=map_loc, eco=map_eco, forest_type=map_forest_type, forest_age=map_forest_age,

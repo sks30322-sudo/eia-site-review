@@ -85,6 +85,39 @@ def wetland_txt(w: dict | None, mg: dict | None) -> str:
     return "해당없음"
 
 
+def _ls_ok(ls):
+    return bool(ls) and not ls.get("error") and "grade_pct" in ls
+
+
+def landslide_avoid(ls) -> str:
+    """협의지침 '산사태위험 1,2등급지(산지인 경우)'."""
+    if not _ls_ok(ls):
+        return "확인 필요 (산사태위험지도 조회 실패)"
+    g = ls["grade_pct"]
+    if ls["g12_pct"] > 0:
+        return f"해당 (1등급 {pct(g['1'])}, 2등급 {pct(g['2'])})"
+    return "해당없음"
+
+
+def landslide_check(ls) -> str:
+    """③ '풍수해, 산사태, 지반붕괴 등 재해의 발생 우려'."""
+    if not _ls_ok(ls):
+        return "추후 검토 필요 (산사태위험지도 확인 필요)"
+    if ls["g12_pct"] > 0:
+        return f"검토 필요 (산사태위험 1·2등급 {pct(ls['g12_pct'])})"
+    return "해당없음 (산사태위험 1·2등급지 없음)"
+
+
+def landslide_caption(ls) -> str:
+    if not _ls_ok(ls):
+        return " ‣ 산사태위험지도(산림청) 등급 확인 필요"
+    g = ls["grade_pct"]
+    parts = ", ".join(f"{k}등급 {pct(v)}" for k, v in g.items() if v > 0) or "위험등급 표시 없음"
+    tail = ("대상지 내에 산사태위험지도 1, 2등급지가 위치하는 것으로 조사됨" if ls["g12_pct"] > 0
+            else "대상지 내 산사태위험지도 1, 2등급지는 없는 것으로 조사됨")
+    return f" ‣ 대상지 : {parts} — {tail}"
+
+
 def _ox(flag: bool) -> str:
     return "O" if flag else "X"
 
@@ -351,7 +384,7 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
         "summary_table": summary,
         "check1": check1,
         "check2": check2,
-        "check3": check3 + ([{"label": "재해의 발생 우려", "value": "추후 검토 필요 (산사태위험지도 확인 필요)"}]
+        "check3": check3 + ([{"label": "재해의 발생 우려", "value": landslide_check(a.get("landslide"))}]
                             if ptype == "solar" else []),
         "captions": cap,
     }
@@ -430,7 +463,7 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
             {"label": "문화재보호구역 등 경관보전",
              "value": "해당 (국가유산보호구역 저촉)" if her.get("inside")
              else ("해당 (생태경관보전지역 저촉)" if (pro.get("eco_landscape") or {}).get("inside") else "해당없음")},
-            {"label": "산사태위험 1,2등급지", "value": "확인 필요 (산사태위험지도)"},
+            {"label": "산사태위험 1,2등급지", "value": landslide_avoid(a.get("landslide"))},
         ]
         near1k = [pro[k] for k in prot_keys + ("baekdu",) if (pro.get(k) or {}).get("dist_m") is not None
                   and 0 < pro[k]["dist_m"] <= 1000]
@@ -475,7 +508,7 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
         c0 = (pro.get("census") or {})
         cap["census"] = (f" ‣ 대상지로부터 {sep(c0['dist_m'])}하여 ‘{c0.get('name')}’ 겨울철 조류 동시센서스 지역이 위치함"
                          if c0.get("dist_m") is not None else " ‣ 반경 내 겨울철 조류 동시센서스 지역 없음")
-        cap["landslide"] = " ‣ 산사태위험지도(산림청) 등급 확인 필요"
+        cap["landslide"] = landslide_caption(a.get("landslide"))
         out.update(solar_avoid=avoid, solar_careful=careful)
         out["review"] = {"policy": policy or [" ․ 대상지는 중점검토대상지역에 해당하지 않는 것으로 조사됨"],
                          "nature": nature, "etc": (water + etc) or [" ․ -"]}
