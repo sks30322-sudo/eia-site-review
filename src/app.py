@@ -18,6 +18,19 @@ from eia.project import PROJECT_TYPES, Project
 
 st.set_page_config(page_title="환경입지검토서 작성", page_icon="🗺️", layout="wide")
 
+# 페이지 언어를 한국어로 표시하고 번역 제안 차단 (Streamlit 기본값 lang="en" 때문에 Edge가 번역을 제안함)
+import streamlit.components.v1 as _components  # noqa: E402
+
+_components.html("""<script>
+const d = window.parent.document;
+d.documentElement.lang = 'ko';
+d.documentElement.setAttribute('translate', 'no');
+d.documentElement.classList.add('notranslate');
+if (!d.querySelector('meta[name="google"]')) {
+  const m = d.createElement('meta'); m.name = 'google'; m.content = 'notranslate'; d.head.appendChild(m);
+}
+</script>""", height=0)
+
 
 # ====================================================================== 설정·점검
 def settings_panel():

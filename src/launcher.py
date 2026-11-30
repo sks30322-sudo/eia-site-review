@@ -70,8 +70,29 @@ def open_window(url: str) -> subprocess.Popen | None:
         webbrowser.open(url)
         return None
     prof = config.DATA_DIR / "window-profile"
+    disable_translate(prof)
     return subprocess.Popen([edge, f"--app={url}", f"--user-data-dir={prof}", "--no-first-run",
-                             "--no-default-browser-check", "--window-size=1440,960", "--disable-features=Translate"])
+                             "--no-default-browser-check", "--window-size=1440,960", "--lang=ko",
+                             "--disable-sync", "--disable-features=Translate,TranslateUI,msImplicitSignin"])
+
+
+def disable_translate(prof: Path):
+    """전용 창 프로필에서 번역 제안·로그인 동기화 안내를 끈다 (Edge 시작 전에 설정 파일 수정)."""
+    pref = prof / "Default" / "Preferences"
+    try:
+        d = json.loads(pref.read_text(encoding="utf-8")) if pref.exists() else {}
+    except Exception:
+        d = {}
+    d.setdefault("translate", {})["enabled"] = False
+    blocked = set(d.get("translate_blocked_languages") or []) | {"en", "ko"}
+    d["translate_blocked_languages"] = sorted(blocked)
+    d.setdefault("intl", {})["accept_languages"] = "ko-KR,ko,en"
+    d.setdefault("signin", {})["allowed"] = False          # 전용 창에서는 Edge 로그인·동기화 안내 생략
+    try:
+        pref.parent.mkdir(parents=True, exist_ok=True)
+        pref.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass                                   # 실행 중 잠금 등 — 다음 실행 때 다시 시도
 
 
 def check_update() -> bool:
