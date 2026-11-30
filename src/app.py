@@ -143,7 +143,7 @@ with st.sidebar:
     st.divider()
     output_folder_block()
     st.divider()
-    with st.expander("⚙️ 설정 · 자료 점검", expanded=not all(ok for _, ok, _ in diag())):
+    with st.expander("⚙️ 설정", expanded=not all(ok for _, ok, _ in diag())):
         show_diag(diag())
         c1, c2 = st.columns(2)
         if c1.button("다시 점검"):
@@ -160,7 +160,7 @@ with st.sidebar:
                 st.error("연결된 드라이브에서 '00_Shared GIS Data' 폴더를 찾지 못했습니다. "
                          "탐색기에서 NAS를 연결하거나 아래에 경로(예: \\\\서버\\공유\\00_Shared GIS Data)를 입력하세요.")
         settings_panel()
-    with st.expander(f"ℹ️ 버전 v{config.VERSION}"):
+    with st.expander(f"🔄 업데이트(v {config.VERSION})"):
         if updater.pending():
             st.info(f"v{updater.pending()} 업데이트가 준비되어 있습니다. 프로그램을 닫고 다시 실행하면 적용됩니다.")
         elif st.button("업데이트 확인"):
@@ -186,12 +186,13 @@ with st.sidebar:
                         st.error(str(e))
     if pj():
         st.divider()
-        a = pj().analysis
-        st.caption("진행 상태")
-        st.write(("✅" if pj().parcel else "⬜") + " 대상지  "
-                 + ("✅" if a else "⬜") + " 분석  "
-                 + ("✅" if pj().maps else "⬜") + " 지도  "
-                 + ("✅" if pj().content else "⬜") + " 문구")
+        P_ = pj()
+        steps = [("① 대상지", bool(P_.parcel)), ("② 분석", bool(P_.analysis)), ("③ 지도", bool(P_.maps)),
+                 ("④ 검토문구", bool(P_.content)), ("⑤ hwpx 생성", P_.hwpx_path.exists())]
+        done = sum(ok for _, ok in steps)
+        st.progress(done / len(steps), text=f"**진행 상태** {done}/{len(steps)} ({done * 100 // len(steps)}%)")
+        nxt = next((n for n, ok in steps if not ok), None)
+        st.caption(f"다음 단계: {nxt}" if nxt else "✅ 모든 단계 완료")
 
 if pj() is None:
     st.title("환경입지검토서 자동작성")
