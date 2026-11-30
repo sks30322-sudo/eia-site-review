@@ -18,7 +18,7 @@ def run_analysis(pj: Project, steps=None, progress=None):
 
 def run_maps(pj: Project, keys=None, progress=None):
     ctx = Ctx(pj.geom, pj.analysis, pj.map_dir, pj.manual)
-    r = maps.render_all(ctx, pj.map_settings, keys, progress)
+    r = maps.render_all(ctx, pj.map_settings, keys or maps.maps_for(pj.project_type), progress)
     pj.maps.update(r["paths"])
     return r
 
@@ -35,4 +35,10 @@ def make(pj: Project):
 def build_hwpx(pj: Project, out=None):
     if pj.content is None:
         make(pj)
-    return build(config.template_path(), pj.content, pj.maps, out or pj.hwpx_path, pj.project_type)
+    needed = {k: pj.maps.get(k) for k in maps.maps_for(pj.project_type)}       # 유형에 필요한 지도만
+    return build(config.template_path(pj.project_type), pj.content, needed, out or pj.hwpx_path, pj.project_type)
+
+
+def missing_maps(pj: Project) -> list[str]:
+    import os
+    return [k for k in maps.maps_for(pj.project_type) if not pj.maps.get(k) or not os.path.exists(pj.maps[k])]

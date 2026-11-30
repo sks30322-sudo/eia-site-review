@@ -26,7 +26,9 @@ DEFAULTS = {
     "fallback_root": "",                       # NAS에 없는 자료를 찾을 보조 폴더(선택)
     "vworld_key_file": r"{nas_root}\API Key\브이월드_회사계정_www.vworld.kr_건물통합정보.txt",
     "eco_key_file": r"{nas_root}\API Key\공공테이터포털_회사계정_data.go.kr_생태자연도.txt",
-    "template": r"{nas_root}\..\00_자동화 보고서 양식\입지검토서 양식.hwpx",
+    "template": r"{nas_root}\..\00_자동화 보고서 양식\입지검토서 양식.hwpx",          # 골프장
+    "template_general": r"{nas_root}\..\00_자동화 보고서 양식\2_입지검토 작성예시\일반사업_입지검토.hwpx",
+    "template_solar": r"{nas_root}\..\00_자동화 보고서 양식\2_입지검토 작성예시\육상태양광_입지검토.hwpx",
     "output_dir": str(Path.home() / "Documents" / "환경입지검토"),
     "input_dir": "",                           # 대상지 shp를 고를 폴더(선택)
     "update_repo": "sks30322-sudo/eia-site-review",
@@ -148,8 +150,17 @@ def gis_glob(pattern: str) -> list[str]:
     return out
 
 
-def template_path() -> Path:
-    return Path(os.path.normpath(_expand(settings()["template"])))     # '{nas_root}\..\' 정리
+TYPE_LABELS = {"general": "일반사업", "golf": "골프장", "solar": "육상태양광"}
+
+
+def template_key(ptype: str = "golf") -> str:
+    return "template" if ptype == "golf" else f"template_{ptype}"
+
+
+def template_path(ptype: str = "golf") -> Path:
+    """사업 유형별 양식 (골프장: 검토서 양식, 일반사업·육상태양광: NAS 작성예시)."""
+    k = template_key(ptype)
+    return Path(os.path.normpath(_expand(settings().get(k) or DEFAULTS[k])))     # '{nas_root}\..\' 정리
 
 
 def input_dir() -> Path | None:
@@ -226,8 +237,9 @@ def diagnostics() -> list[tuple[str, bool, str]]:
         out.append(("V-World API 키", bool(k), "키 파일 읽기 성공"))
     except Exception as e:
         out.append(("V-World API 키", False, str(e)))
-    t = template_path()
-    out.append(("검토서 양식(hwpx)", t.exists(), str(t)))
+    for pt, lab in TYPE_LABELS.items():
+        t = template_path(pt)
+        out.append((f"양식({lab})", t.exists(), str(t)))
     try:
         api_key("eco")
         out.append(("생태자연도 API 키", True, "국립생태원 WFS (실패 시 shp 대체)"))

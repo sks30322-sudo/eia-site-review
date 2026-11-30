@@ -26,46 +26,74 @@ PIC_W = 44000
 MAXH = {"loc": 59500, "eco": 56500}
 MAXH_DEFAULT = 23500
 
-# 양식 앵커 (제목 문단 텍스트 일부)
+# 공통 앵커 (제목 문단 텍스트 일부)
 ANCHORS = {
-    "loc": "◎ 대상지 위치도",
-    "eco": "∎ 생태자연도 현황",
-    "forest_type": "∎ 대상지 임상도 현황",
-    "forest_age": "∎ 대상지 영급 현황",
-    "ridge": "∎ 대상지 주변 산줄기 현황",
-    "slope": "∎ 경사도분석",
-    "basin": "∎ 수질오염총량단위유역 현황",
-    "water": "∎ 대상지 주변 수계 현황",
     "summary_box": "◎ 주요 환경검토 내용 및 종합분석",
     "summary_table": "∎ 입지검토 종합",
-    "check1": " ① ",
-    "check2": " ② ",
-    "check3": " ③ ",
+    "check1": "① ",          # 1장 ①②③ (육상태양광 2장 ①② 보다 앞에 있으므로 첫 번째가 1장)
+    "check2": "② ",
+    "check3": "③ ",
     "golf1": "2. 골프장의 중점",
     "golf2": "3. 골프장의 입지기준",
+    "solar_avoid": "① 입지를 회피해야 할 지역",
+    "solar_careful": "② 입지의 신중한 검토 필요지역",
 }
+# 사업 유형별 양식 구성: 지도·캡션 위치 = (제목 문단 텍스트, 그 뒤 n번째 표)
+PROFILES = {
+    "golf": {
+        "maps": {"loc": ("◎ 대상지 위치도", 0), "eco": ("∎ 생태자연도 현황", 0),
+                 "forest_type": ("∎ 대상지 임상도 현황", 0), "forest_age": ("∎ 대상지 영급 현황", 0),
+                 "ridge": ("∎ 대상지 주변 산줄기 현황", 0), "slope": ("∎ 경사도분석", 0),
+                 "basin": ("∎ 수질오염총량단위유역 현황", 0), "water": ("∎ 대상지 주변 수계 현황", 0)},
+        "summary": "box", "page_break": "∎ 대상지 임상도 현황",
+    },
+    "general": {
+        "maps": {"loc": ("∎ 대상지 위치도", 0), "eco": ("◎ 생태자연도 현황", 0),
+                 "forest_type": ("◎ 임상도 현황", 0), "forest_age": ("◎ 임상도 현황", 1),
+                 "ridge": ("∎ 대상지 주변 산줄기 현황", 0), "slope": ("∎ 경사도분석 결과", 0),
+                 "basin": ("∎ 수질오염총량단위유역 현황", 0), "water": ("∎ 주변 수계도", 0)},
+        "summary": "review",
+    },
+    "solar": {
+        "maps": {"eco": ("◎ 대상지 생태자연도 현황", 0), "forest_age": ("◎ 대상지 영급 현황", 0),
+                 "landslide": ("◎ 대상지 산사태위험지 현황", 0), "ridge": ("◎ 대상지 주변 산줄기 현황", 0),
+                 "census": ("◎ 대상지 주변 겨울철조류동시센서스지역 현황", 0), "slope": ("◎ 경사도 현황", 0)},
+        "summary": "review",
+    },
+}
+
+
+def norm(s: str) -> str:
+    """라벨 비교용: 공백·가운뎃점 제거 ('생태·자연도 1등급' == '생태자연도 1등급')."""
+    return re.sub(r"[\s·・‧ㆍ]", "", s or "")
 # 양식 예시 문구 잔존 검사: 양식 원본의 표지·개요·캡션·①표에서 지명·수치 토큰을 자동 추출
 _PLACE = re.compile(r"[가-힣]+(?:[남북]도|시|군|구|읍|면|리|동|천|강|맥)$|^[가-힣]+[A-Z]$|\d")
 _STOP = {"이격거리", "유하거리", "거리", "지방하천", "국가하천", "소하천", "하천", "산줄기", "지맥", "정맥"}
 
 
-def template_tokens(d: "HwpxReport") -> set[str]:
-    """양식 원본의 '값' 칸(표지·개요 값·캡션·①③표 해당여부 열)에서 지명·수치 토큰 추출."""
+def template_tokens(d: "HwpxReport", profile: dict) -> set[str]:
+    """양식(작성예시) 원본의 '값' 칸에서 지명·수치 토큰 추출 → 결과물에 남으면 경고."""
     texts, labels = [], []
-    try:
-        texts.append(txt(d.tbl_containing("환  경  입  지  검  토  서")))
-        for r, c, tc in d.cells(d.tbl_containing("위 치")):
-            (texts if c == 1 and r > 0 else labels).append(txt(tc))
-        for key in ("eco", "forest_type", "forest_age", "ridge", "slope", "basin", "water"):
-            texts.append(txt(d.cell(d.tbl_after(key)[0], 1, 0)))
-        for key in ("check1", "check2", "check3"):
-            t = d.tbl_after(key)[0]
-            allc = d.cells(t)
-            for r, c, tc in allc:
-                last = max(cc for rr, cc, _ in allc if rr == r)
-                (texts if c == last and r > 0 else labels).append(txt(tc))
-    except KeyError:
-        pass
+
+    def value_cols(t):
+        allc = d.cells(t)
+        for r, c, tc in allc:
+            last = max(cc for rr, cc, _ in allc if rr == r)
+            (texts if c == last and r > 0 else labels).append(txt(tc))
+
+    def safe(fn):
+        try:
+            fn()
+        except KeyError:
+            pass
+    safe(lambda: texts.append(txt(d.title_table())))
+    safe(lambda: value_cols(d.tbl_containing("위 치")))
+    safe(lambda: value_cols(d.summary_ox_table()))
+    safe(lambda: value_cols(d.tbl_containing("검토결과")))
+    for anchor, n in profile["maps"].values():
+        safe(lambda a=anchor, n=n: texts.append(txt(d.cell(d.tbl_after(a, n)[0], 1, 0))))
+    for key in ("check1", "check2", "check3", "solar_avoid", "solar_careful"):
+        safe(lambda k=key: value_cols(d.tbl_after(k)[0]))
     label_txt = " ".join(labels)
     toks = set()
     for t in texts:
@@ -101,14 +129,17 @@ class HwpxReport:
                 return i
         raise KeyError(f"양식에서 '{needle.strip()}' 문단을 찾을 수 없음")
 
-    def tbl_after(self, key_or_text: str):
+    def tbl_after(self, key_or_text: str, nth: int = 0):
+        """앵커 문단 뒤 nth번째 표 (앵커 문단 자체가 표를 포함하지 않으면 다음 표부터)."""
         needle = ANCHORS.get(key_or_text, key_or_text)
         i = self.find(needle)
-        # 앵커 문단 자체가 표를 포함하지 않으면 다음 표
+        n = 0
         for j in range(i, len(self.kids)):
             t = next(self.kids[j].iter(HP + "tbl"), None)
             if t is not None and (j > i or needle not in txt(t)):
-                return t, j
+                if n == nth:
+                    return t, j
+                n += 1
         raise KeyError(f"'{needle.strip()}' 뒤에 표가 없음")
 
     def tbl_containing(self, needle: str):
@@ -118,12 +149,31 @@ class HwpxReport:
                     return t
         raise KeyError(needle)
 
+    def title_table(self):
+        """표지 제목 표 (문서의 첫 표)."""
+        for k in self.kids:
+            t = next(k.iter(HP + "tbl"), None)
+            if t is not None:
+                return t
+        raise KeyError("표지 표")
+
+    def summary_ox_table(self):
+        """'항목 | 해당여부 | 내용/비고' 종합 O/X 표."""
+        for k in self.kids:
+            for t in k.iter(HP + "tbl"):
+                cs = self.cells(t)
+                if cs and norm(txt(cs[0][2])) == "항목" and "해당여부" in norm(txt(t))[:30]:
+                    return t
+        raise KeyError("입지검토 종합 O/X 표")
+
     @staticmethod
     def cells(tbl):
+        """표의 직접 셀만 (중첩 표 제외)."""
         out = []
-        for tc in tbl.iter(HP + "tc"):
-            a = tc.find(HP + "cellAddr")
-            out.append((int(a.get("rowAddr")), int(a.get("colAddr")), tc))
+        for tr in tbl.findall(HP + "tr"):
+            for tc in tr.findall(HP + "tc"):
+                a = tc.find(HP + "cellAddr")
+                out.append((int(a.get("rowAddr")), int(a.get("colAddr")), tc))
         return out
 
     def cell(self, tbl, r, c):
@@ -181,19 +231,22 @@ class HwpxReport:
         if len(slots) > len(filled):
             self.warnings.append(f"슬롯 초과: {len(slots) - len(filled)}개 문구 누락 (r{r}c{c})")
 
-    def set_by_label(self, tbl, label: str, value, col: int = -1) -> bool:
-        """label을 포함하는 셀 중 텍스트가 가장 짧은 셀(=해당 항목 행)의 마지막 열에 값 기입."""
+    def set_by_label(self, tbl, label: str, value, col: int = -1, warn: bool = True) -> bool:
+        """label을 포함하는 셀 중 텍스트가 가장 짧은 셀(=해당 항목 행)의 마지막 열에 값 기입.
+        비교는 공백·가운뎃점을 무시한다. 양식에 없는 항목은 warn=False면 조용히 넘어간다."""
         allc = self.cells(tbl)
         cands = []
+        key = norm(label)
         for r, c, tc in allc:
-            t = txt(tc).replace("\n", "")
-            if label in t:
+            t = norm(txt(tc))
+            if key in t:
                 row = [x for x in allc if x[0] == r]
                 target = row[-1] if col == -1 else [x for x in row if x[1] == col][0]
                 if target[2] is not tc:
                     cands.append((len(t), target))
         if not cands:
-            self.warnings.append(f"라벨 없음: {label[:40]}")
+            if warn:
+                self.warnings.append(f"라벨 없음: {label[:40]}")
             return False
         target = min(cands, key=lambda x: x[0])[1]
         self.set_cell(tbl, target[0], target[1], value)
@@ -275,10 +328,15 @@ class HwpxReport:
         self.new_images[nid] = jpg
         return Ht
 
-    def set_image(self, key: str, jpg: str, donor_pic_para=None):
-        """앵커 뒤 표 (0,0) 셀의 그림 교체. 그림이 없으면 donor 문단을 복제해 넣는다."""
-        tbl, _ = self.tbl_after(key)
-        pic = next(tbl.iter(HP + "pic"), None)
+    def set_image(self, key: str, jpg: str, donor_pic_para=None, anchor=("", 0)):
+        """앵커 뒤 표 (0,0) 셀의 그림 교체. 그림이 없으면 donor 문단을 복제해 넣는다.
+        셀에 그림이 여러 개면(예시의 범례 그림 등) 첫 그림만 남기고 나머지는 지운다."""
+        tbl, _ = self.tbl_after(*anchor)
+        pics = list(self.cell(tbl, 0, 0).iter(HP + "pic"))
+        for extra in pics[1:]:
+            par = extra.getparent()
+            par.remove(extra)
+        pic = pics[0] if pics else None
         if pic is None:
             if donor_pic_para is None:
                 self.warnings.append(f"{key}: 그림 자리 없음")
@@ -298,13 +356,40 @@ class HwpxReport:
         tc0.find(HP + "cellSz").set("height", str(ht + 700))
         self._fix_tbl_height(tbl)
 
-    def pic_para(self, key):
-        tbl, _ = self.tbl_after(key)
+    def pic_para(self, anchor):
+        tbl, _ = self.tbl_after(*anchor)
         pic = next(tbl.iter(HP + "pic"), None)
         return None if pic is None else pic.getparent().getparent()
 
+    def set_nested_table(self, outer, rows: list[list[str]], start_row=1, start_col=1):
+        """바깥 표 (1,0) 셀 안의 중첩 표 값 채우기 (육상태양광 경사도 구간표)."""
+        inner = next(self.cell(outer, 1, 0).iter(HP + "tbl"))
+        for i, vals in enumerate(rows):
+            for j, v in enumerate(vals):
+                self.set_cell(inner, start_row + i, start_col + j, v)
+        return inner
+
+    def set_cell_tail(self, tbl, r, c, text):
+        """셀 안 중첩 표 뒤의 마지막 직접 문단(캡션) 텍스트만 교체."""
+        sub = self.cell(tbl, r, c).find(HP + "subList")
+        ps = [p for p in sub.findall(HP + "p") if next(p.iter(HP + "tbl"), None) is None]
+        if ps:
+            self.set_p_text(ps[-1], text)
+
+    @staticmethod
+    def make_splittable(tbl):
+        """'글자처럼 취급' 표를 문단 기준 배치로 바꿔 쪽 경계에서 행 단위로 나뉘게 한다(pageBreak=CELL)."""
+        pos = tbl.find(HP + "pos")
+        if pos is not None and pos.get("treatAsChar") == "1":
+            pos.set("treatAsChar", "0")
+            tbl.set("pageBreak", "CELL")
+            tbl.set("textWrap", "TOP_AND_BOTTOM")
+
     def set_page_break(self, key: str, on=True):
-        i = self.find(ANCHORS.get(key, key))
+        try:
+            i = self.find(ANCHORS.get(key, key))
+        except KeyError:
+            return
         self.kids[i].set("pageBreak", "1" if on else "0")
 
     # ------------------------------------------------------------ 줄 배치 (build.py)
@@ -449,40 +534,66 @@ class HwpxReport:
 
 
 # ====================================================================== 내용 적용
+REVIEW_KEYS = (("환경보전시책", "policy"), ("자연환경", "nature"), ("상수원", "water"), ("기타", "etc"))
+
+
 def build(template, content: dict, images: dict, out, project_type: str = "golf") -> dict:
-    """content: rules.engine이 만든(그리고 사용자가 편집한) 문구, images: {map_key: jpg}."""
+    """content: rules.engine이 만든(그리고 사용자가 편집한) 문구, images: {map_key: jpg}.
+    project_type 별 양식(작성예시) 구성은 PROFILES 참조."""
+    prof = PROFILES.get(project_type, PROFILES["golf"])
     d = HwpxReport(template)
-    tokens = template_tokens(d)
+    tokens = template_tokens(d, prof)
     c = content
-    # 표지
-    t = d.tbl_containing("환  경  입  지  검  토  서")
-    d.set_cell(t, 0, 0, c["title"])
+    # 표지 (첫 줄 = 대상지, 둘째 줄 '환경입지검토서'는 양식 그대로)
+    t = d.title_table()
+    ps = d.cell(t, 0, 0).findall(".//" + HP + "p")
+    d.set_p_text(ps[0], c["title"][0])
     di = next(i for i, k in enumerate(d.kids) if re.fullmatch(r"\s*\d{4}\.\s*\d{1,2}\s*", txt(k)))
     d.set_p_text(d.kids[di], c["date"])
-    # 개요
+    # 개요 (양식에 있는 행만)
     t = d.tbl_containing("위 치")
-    d.set_by_label(t, "위 치", "  " + c["overview"]["위치"])
-    d.set_by_label(t, "규 모", "  ․ " + c["overview"]["규모"])
-    # 종합분석 박스 / 입지검토 종합표
-    t, _ = d.tbl_after("summary_box")
-    d.set_box(t, c["summary_box"])
-    if sum(1 + len(b.get("body") or []) for b in c["summary_box"]) > 7:   # 박스가 길면 종합표를 다음 쪽으로
-        d.set_page_break("summary_table")
-    t, _ = d.tbl_after("summary_table")
+    ov = c["overview"]
+    d.set_by_label(t, "위 치", "  " + ov.get("위치", ""))
+    if ov.get("규모"):
+        d.set_by_label(t, "규 모", ("  ․ " if project_type == "golf" else "  ") + ov["규모"], warn=False)
+    if ov.get("용도지역"):
+        d.set_by_label(t, "용도지역", "  " + ov["용도지역"], warn=False)
+    # 입지검토 종합 O/X 표 (양식에 있는 항목만)
+    t = d.summary_ox_table()
     for row in c["summary_table"]:
+        hit = next(((r, tc) for r, cc, tc in d.cells(t) if cc == 0 and r > 0 and norm(row["label"]) in norm(txt(tc))),
+                   None)
+        if hit is None:
+            if not row.get("optional"):
+                d.warnings.append(f"종합표 라벨 없음: {row['label']}")
+            continue
+        r = hit[0]
+        last = max(cc for rr, cc, _ in d.cells(t) if rr == r)
+        d.set_cell(t, r, 1, row["ox"])
+        d.set_cell(t, r, last, row["text"])
+    # 종합분석: 골프장 = 단일 열 박스 / 일반사업·육상태양광 = '검토사항 | 검토결과' 표
+    if prof["summary"] == "box":
+        t, _ = d.tbl_after("summary_box")
+        d.set_box(t, c["summary_box"])
+        if sum(1 + len(b.get("body") or []) for b in c["summary_box"]) > 7:   # 박스가 길면 종합표를 다음 쪽으로
+            d.set_page_break("summary_table")
+    else:
+        d.set_page_break("summary_table")          # '∎ 입지검토 종합' 제목과 표를 같은 쪽에서 시작
+        t = d.tbl_containing("검토결과")
+        rv = c.get("review") or {}
         for r, cc, tc in d.cells(t):
-            if cc == 0 and row["label"] in txt(tc):
-                d.set_cell(t, r, 1, row["ox"])
-                d.set_cell(t, r, 2, row["text"])
-                break
-        else:
-            d.warnings.append(f"종합표 라벨 없음: {row['label']}")
-    # 중점검토 ①②③
+            if cc != 0 or r == 0:
+                continue
+            key = next((k for kw, k in REVIEW_KEYS if kw in txt(tc)), None)
+            d.set_cell(t, r, 1, rv.get(key) or [" ․ -"])
+    # 중점검토 ①②③ (양식에 있는 항목만)
     for key in ("check1", "check2", "check3"):
         t, _ = d.tbl_after(key)
         for item in c[key]:
-            d.set_by_label(t, item["label"], item["value"])
-    # 골프장 전용 표
+            d.set_by_label(t, item["label"], item["value"], warn=project_type == "golf")
+        if project_type != "golf":
+            d.make_splittable(t)                   # 문구가 길어져도 제목만 남지 않게
+    # 사업 유형 전용 표
     if project_type == "golf":
         t, _ = d.tbl_after("golf1")
         for r, slots in c["golf1"].items():
@@ -490,19 +601,35 @@ def build(template, content: dict, images: dict, out, project_type: str = "golf"
         t, _ = d.tbl_after("golf2")
         for r, slots in c["golf2"].items():
             d.set_slots(t, int(r), 1, slots)
+    if project_type == "solar":
+        for key in ("solar_avoid", "solar_careful"):
+            t, _ = d.tbl_after(key)
+            for item in c[key]:
+                d.set_by_label(t, item["label"], item["value"])
+            d.make_splittable(t)
     # 캡션
     for key, cap in c["captions"].items():
-        t, _ = d.tbl_after(key)
-        d.set_cell(t, 1, 0, cap)
-    # 그림
-    donor = d.pic_para("basin")
+        if key not in prof["maps"]:
+            continue
+        t, _ = d.tbl_after(*prof["maps"][key])
+        if key == "slope" and project_type == "solar":        # 경사도 구간 면적표 + 평균 경사 캡션
+            st = c.get("slope_table") or {}
+            d.set_nested_table(t, [st.get("area", []), st.get("pct", [])])
+            d.set_cell_tail(t, 1, 0, cap)
+        else:
+            d.set_cell(t, 1, 0, cap)
+    # 그림 (양식에 그림 자리가 없으면 다른 지도의 그림 문단을 복제)
+    donor_anchor = next(iter(prof["maps"].values()))
+    donor = d.pic_para(donor_anchor)
     donor = copy.deepcopy(donor) if donor is not None else None
-    for key, jpg in images.items():
+    for key, anchor in prof["maps"].items():
+        jpg = images.get(key)
         if jpg and os.path.exists(jpg):
-            d.set_image(key, jpg, donor)
+            d.set_image(key, jpg, donor, anchor=anchor)
         else:
             d.warnings.append(f"지도 없음: {key}")
-    d.set_page_break("forest_type")
-    prv = "\n".join(c["title"]) + "\n" + c["date"] + "\n"
+    if prof.get("page_break"):
+        d.set_page_break(prof["page_break"])
+    prv = c["title"][0] + "\n환경입지검토서\n" + c["date"] + "\n"
     import json as _json
     return d.save(out, prv, tokens, exclude=_json.dumps(c, ensure_ascii=False))

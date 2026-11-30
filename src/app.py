@@ -41,16 +41,42 @@ def settings_panel():
         fb = st.text_input("보조 GIS 폴더(선택) — NAS에 없는 자료를 찾을 곳", s.get("fallback_root", ""))
         key = st.text_input("V-World API 키 파일", s["vworld_key_file"],
                             help="{nas_root} 는 NAS 공유 폴더로 바뀝니다")
-        tpl = st.text_input("검토서 양식(hwpx)", s["template"])
+        tpl = st.text_input("양식(골프장)", s["template"])
+        tpl_g = st.text_input("양식(일반사업)", s.get("template_general") or config.DEFAULTS["template_general"])
+        tpl_s = st.text_input("양식(육상태양광)", s.get("template_solar") or config.DEFAULTS["template_solar"])
         out = st.text_input("입지검토서 저장 위치", s["output_dir"])
         inp = st.text_input("대상지 자료 폴더(선택, shp 목록용)", s.get("input_dir", ""))
         upd = st.checkbox("시작할 때 업데이트 확인", s.get("check_updates", True))
         if st.form_submit_button("설정 저장", type="primary"):
             config.save_settings(dict(nas_root=nas.strip(), fallback_root=fb.strip(), vworld_key_file=key.strip(),
-                                      template=tpl.strip(), output_dir=out.strip(), input_dir=inp.strip(),
+                                      template=tpl.strip(), template_general=tpl_g.strip(),
+                                      template_solar=tpl_s.strip(), output_dir=out.strip(), input_dir=inp.strip(),
                                       check_updates=upd))
             st.session_state.pop("diag", None)
             st.rerun()
+
+
+def project_type_block(new_project: bool):
+    """사업 유형 선택 — 유형에 따라 NAS 작성예시(양식)·지도·검토문구 구성이 바뀐다."""
+    st.markdown("**🏗️ 사업 유형**")
+    types = list(PROJECT_TYPES)
+    p = None if new_project else pj()
+    if p is None:
+        sel = st.radio("사업 유형", types, format_func=PROJECT_TYPES.get, horizontal=True,
+                       label_visibility="collapsed", key="ptype_new")
+        st.caption("새 프로젝트에 적용됩니다.")
+    else:
+        cur = p.project_type if p.project_type in types else types[0]
+        sel = st.radio("사업 유형", types, index=types.index(cur), format_func=PROJECT_TYPES.get, horizontal=True,
+                       label_visibility="collapsed", key=f"ptype_{p.site}")
+        if sel != p.project_type:
+            p.project_type = sel
+            p.content = None                     # 유형별 검토문구 구성이 달라 다시 생성
+            p.save()
+            st.toast(f"사업 유형 변경: {PROJECT_TYPES[sel]} — ③ 지도와 ④ 검토문구를 확인하세요")
+            st.rerun()
+    tpl = config.template_path(sel)
+    st.caption(f"양식: {tpl.name}" + ("" if tpl.exists() else " — ❌ 파일 없음(⚙️ 설정 확인)"))
 
 
 def output_folder_block():
@@ -131,15 +157,16 @@ with st.sidebar:
             st.info("저장된 프로젝트가 없습니다.")
     else:
         name = st.text_input("대상지명(결과 폴더명)", placeholder="예: ○○군 ○○면 ○○리")
-        ptype = st.selectbox("사업 유형", list(PROJECT_TYPES), format_func=PROJECT_TYPES.get)
         if name.strip():
             st.caption(f"저장 위치: `{config.output_dir(name.strip())}`")
         if st.button("만들기", type="primary", use_container_width=True, disabled=not name.strip()):
-            p = Project(site=name.strip(), project_type=ptype,
+            p = Project(site=name.strip(), project_type=st.session_state.get("ptype_new", "general"),
                         date=dt.date.today().strftime("%Y. %m").replace(". 0", ". "))
             st.session_state["pj"] = p
             p.save()
             st.rerun()
+    st.divider()
+    project_type_block(mode == "새 프로젝트")
     st.divider()
     output_folder_block()
     st.divider()
@@ -187,7 +214,8 @@ with st.sidebar:
     if pj():
         st.divider()
         P_ = pj()
-        steps = [("① 대상지", bool(P_.parcel)), ("② 분석", bool(P_.analysis)), ("③ 지도", bool(P_.maps)),
+        steps = [("① 대상지", bool(P_.parcel)), ("② 분석", bool(P_.analysis)),
+                 ("③ 지도", bool(P_.maps) and not pipeline.missing_maps(P_)),
                  ("④ 검토문구", bool(P_.content)), ("⑤ hwpx 생성", P_.hwpx_path.exists())]
         done = sum(ok for _, ok in steps)
         st.progress(done / len(steps), text=f"**진행 상태** {done}/{len(steps)} ({done * 100 // len(steps)}%)")
@@ -380,9 +408,12 @@ with tabs[2]:
             st.rerun()
         cB.caption("지도별 범위·이동·콜아웃 위치를 조정한 뒤 [다시 그리기]를 누르세요. "
                    "콜아웃 dx/dy는 지도 폭·높이 대비 비율(비우면 자동 배치).")
-        for row in range(0, len(MAPS), 2):
+        from eia.maps import maps_for
+        TMAPS = maps_for(P.project_type)
+        st.caption(f"{PROJECT_TYPES.get(P.project_type)} 지도 {len(TMAPS)}종: " + ", ".join(MAP_TITLES[k] for k in TMAPS))
+        for row in range(0, len(TMAPS), 2):
             cols = st.columns(2)
-            for col, key in zip(cols, MAPS[row:row + 2]):
+            for col, key in zip(cols, TMAPS[row:row + 2]):
                 with col:
                     stg = P.map_settings.setdefault(key, {})
                     st.markdown(f"**{MAP_TITLES[key]}**")
@@ -428,23 +459,36 @@ with tabs[3]:
         b1, b2 = st.columns([1, 3])
         regen = b1.button("↻ 규칙으로 문구 다시 생성", type="primary" if P.content is None else "secondary")
         b2.caption("분석값이 바뀌었거나 수동 입력값을 고쳤으면 다시 생성하세요. (편집한 문구는 덮어씁니다)")
-        if regen or P.content is None:
+        if regen or P.content is None or P.content.get("project_type", "golf") != P.project_type:
             pipeline.make(P)
             save("문구 생성")
             st.rerun()
         C = P.content
+        is_golf = P.project_type == "golf"
         with st.form("content"):
             st.subheader("표지·개요")
             f1, f2 = st.columns(2)
             t1 = f1.text_input("표지 제목", C["title"][0])
             dte = f2.text_input("작성년월", C["date"])
-            o1 = f1.text_input("위치", C["overview"]["위치"])
-            o2 = f2.text_input("규모", C["overview"]["규모"])
+            o1 = f1.text_input("위치", C["overview"].get("위치", ""))
+            o2 = f2.text_input("규모", C["overview"].get("규모", ""))
+            o3 = None if is_golf else f1.text_input("용도지역", C["overview"].get("용도지역", ""))
 
-            st.subheader("주요 환경검토 내용 및 종합분석")
-            st.caption("블록마다 첫 줄은 ○ 제목, 다음 줄부터 본문. 블록 사이는 빈 줄로 구분")
-            box_txt = st.text_area("종합분석", "\n\n".join(
-                "\n".join([b["head"]] + list(b.get("body") or [])) for b in C["summary_box"]), height=260)
+            box_txt, review = None, {}
+            if is_golf:
+                st.subheader("주요 환경검토 내용 및 종합분석")
+                st.caption("블록마다 첫 줄은 ○ 제목, 다음 줄부터 본문. 블록 사이는 빈 줄로 구분")
+                box_txt = st.text_area("종합분석", "\n\n".join(
+                    "\n".join([b["head"]] + list(b.get("body") or [])) for b in C["summary_box"]), height=260)
+            else:
+                st.subheader("입지검토 종합 (검토사항 · 검토결과)")
+                st.caption("한 줄 = 한 문단")
+                names = {"policy": "○ 환경보전시책에 대한 중점검토대상 저촉여부",
+                         "nature": "○ 자연환경 및 자연생태계에 중대한 부정적 영향이 미칠 것으로 예상되는 지역",
+                         "water": "○ 상수원 및 하천수질보전 등에 중대한 영향을 미치는 지역", "etc": "○ 기타"}
+                for k, lab in names.items():
+                    if k in C.get("review", {}):
+                        review[k] = st.text_area(lab, lines_to_text(C["review"][k]), height=100, key=f"rv_{k}")
 
             st.subheader("입지검토 종합표")
             sum_df = st.data_editor(pd.DataFrame(C["summary_table"]), hide_index=True, use_container_width=True,
@@ -474,26 +518,47 @@ with tabs[3]:
                 g2 = {"1": st.text_area("1항 / 가 / 나 — 한 줄 = 한 칸", lines_to_text(C["golf2"].get("1", [])),
                                         height=90, key="g2_1")}
                 golf = {"golf1": g1, "golf2": g2}
+            solar = {}
+            if P.project_type == "solar":
+                for key, title in (("solar_avoid", "육상태양광 협의지침 ① 입지를 회피해야 할 지역"),
+                                   ("solar_careful", "육상태양광 협의지침 ② 입지의 신중한 검토 필요지역")):
+                    st.subheader(title)
+                    solar[key] = st.data_editor(
+                        pd.DataFrame(C[key]), hide_index=True, use_container_width=True, key=f"de_{key}",
+                        column_config={"label": st.column_config.TextColumn("항목(라벨)", disabled=True),
+                                       "value": st.column_config.TextColumn("해당 여부", width="large")})
+                if C.get("slope_table"):
+                    st.caption("경사도 구간표 (5°미만 / 5~10° / 10~15° / 15~20° / 20°이상 / 합계) — 분석값 자동 기입")
+                    st.dataframe(pd.DataFrame(C["slope_table"], index=["5°미만", "5~10°", "10~15°", "15~20°",
+                                                                       "20°이상", "총합계"]).T,
+                                 use_container_width=True)
 
             st.subheader("지도 캡션")
-            caps = {k: st.text_input(MAP_TITLES.get(k, k), v, key=f"cap_{k}") for k, v in C["captions"].items()}
+            from eia.maps import maps_for
+            caps = {k: st.text_input(MAP_TITLES.get(k, k), v, key=f"cap_{k}") for k, v in C["captions"].items()
+                    if k in maps_for(P.project_type)}
 
             if st.form_submit_button("💾 문구 저장", type="primary"):
                 C["title"][0] = t1
                 C["date"] = dte
-                C["overview"] = {"위치": o1, "규모": o2}
-                blocks = []
-                for blk in [b for b in box_txt.split("\n\n") if b.strip()]:
-                    ls = blk.splitlines()
-                    blocks.append({"head": ls[0], "body": ls[1:]})
-                C["summary_box"] = blocks
+                C["overview"] = {"위치": o1, "규모": o2} | ({"용도지역": o3} if o3 is not None else {})
+                if box_txt is not None:
+                    blocks = []
+                    for blk in [b for b in box_txt.split("\n\n") if b.strip()]:
+                        ls = blk.splitlines()
+                        blocks.append({"head": ls[0], "body": ls[1:]})
+                    C["summary_box"] = blocks
+                for k, s in review.items():
+                    C["review"][k] = text_to_lines(s)
                 C["summary_table"] = sum_df.to_dict("records")
                 for key, df in chk.items():
                     C[key] = df.to_dict("records")
                 if golf:
                     C["golf1"] = {r: text_to_lines(s) for r, s in golf["golf1"].items()}
                     C["golf2"] = {r: text_to_lines(s) for r, s in golf["golf2"].items()}
-                C["captions"] = caps
+                for key, df in solar.items():
+                    C[key] = df.to_dict("records")
+                C["captions"].update(caps)
                 save("문구 저장됨")
 
 # ====================================================================== ⑤ hwpx
@@ -501,11 +566,12 @@ with tabs[4]:
     if not (P.content and P.maps):
         st.warning("④ 문구와 ③ 지도가 준비되어야 합니다.")
     else:
-        st.write(f"양식: `{config.template_path()}`")
-        if not config.template_path().exists():
+        tpl = config.template_path(P.project_type)
+        st.write(f"양식({PROJECT_TYPES.get(P.project_type)}): `{tpl}`")
+        if not tpl.exists():
             st.error("검토서 양식 파일이 없습니다. 왼쪽 ⚙️ 설정에서 경로를 지정하세요.")
         st.write(f"출력: `{P.hwpx_path}`")
-        missing = [MAP_TITLES[k] for k in MAPS if not P.maps.get(k) or not os.path.exists(P.maps[k])]
+        missing = [MAP_TITLES[k] for k in pipeline.missing_maps(P)]
         if missing:
             st.warning("지도 없음: " + ", ".join(missing))
         pdf_too = st.checkbox("한글로 PDF 변환해 미리보기 (한컴오피스 필요, 약 30초)", value=False)

@@ -10,7 +10,7 @@ from shapely.geometry import mapping, shape
 
 from . import config
 
-PROJECT_TYPES = {"golf": "골프장"}
+PROJECT_TYPES = config.TYPE_LABELS          # general / golf / solar
 
 
 @dataclass

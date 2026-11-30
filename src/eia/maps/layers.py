@@ -24,6 +24,8 @@ MAP_TITLES = {
     "slope": "경사도",
     "basin": "수질오염총량 단위유역",
     "water": "주변 수계",
+    "census": "겨울철 조류 동시센서스",
+    "landslide": "산사태위험지도",
 }
 # 종횡비·기본 폭(m)·배경 — SKILL.md 규격
 SPEC = {
@@ -35,8 +37,20 @@ SPEC = {
     "slope": dict(aspect=1.75, width_m=3000, layer="Base", alpha=0.5),
     "basin": dict(aspect=1.75, width_m=14000, layer="Base", alpha=0.8),
     "water": dict(aspect=1.75, width_m=6000, layer="Base", alpha=0.8),
+    "census": dict(aspect=1.75, width_m=9000, layer="Base", alpha=0.8),
+    "landslide": dict(aspect=1.75, width_m=3000, layer="Base", alpha=0.6),
 }
 MAPS = list(MAP_TITLES)
+# 사업 유형별 지도 (작성예시 구성)
+TYPE_MAPS = {
+    "golf": ["loc", "eco", "forest_type", "forest_age", "ridge", "slope", "basin", "water"],
+    "general": ["loc", "eco", "forest_type", "forest_age", "ridge", "slope", "basin", "water"],
+    "solar": ["eco", "forest_age", "landslide", "ridge", "census", "slope"],
+}
+
+
+def maps_for(ptype: str) -> list[str]:
+    return TYPE_MAPS.get(ptype, TYPE_MAPS["golf"])
 
 
 @dataclass
@@ -62,7 +76,7 @@ def default_settings(ctx: Ctx | None = None) -> dict:
     for k, s in SPEC.items():
         w = s["width_m"]
         if ctx is not None:
-            mult = {"loc": 3.0, "eco": 1.6, "ridge": 4, "basin": 6, "water": 3}.get(k, 1.6)
+            mult = {"loc": 3.0, "eco": 1.6, "ridge": 4, "basin": 6, "water": 3, "census": 4}.get(k, 1.6)
             w = max(w, round(ctx.size_m * mult, -2))
         out[k] = {"width_m": w, "shift_x": 0, "shift_y": 0, "callout_dx": None, "callout_dy": None}
     return out
@@ -325,8 +339,54 @@ def map_water(ctx: Ctx, st: dict, cv: MapCanvas):
     cv.decorate(legend=leg)
 
 
+# ------------------------------------------------------------------ 겨울철 조류 동시센서스 (육상태양광)
+def map_census(ctx: Ctx, st: dict, cv: MapCanvas):
+    prot = config.layer("protect")
+    R = _radius(cv, ctx)
+    eb = _ebox(cv)
+    nearest = None
+    for key, fc, ec, lab in (("census", "#ffb74d", "#e65100", "겨울철 조류 동시센서스 지역"),
+                             ("migratory", "#ce93d8", "#6a1b9a", "철새도래지")):
+        feats = gisio.load_layer(prot[key], ctx.p5186, R)
+        for f in feats:
+            g = to_web(f.geom)
+            if not g.intersects(eb):
+                continue
+            cv.draw(g, facecolor=fc, edgecolor=ec, linewidth=1.2, alpha=0.6, zorder=6)
+            nm = gisio.name_of(f, prot[key].get("name"))
+            c = g.intersection(eb).representative_point()
+            if nm:
+                cv.ax.text(c.x, c.y, nm, fontsize=11, fontweight="bold", color=ec, ha="center", zorder=9,
+                           bbox=dict(fc="white", ec="none", alpha=0.8, pad=1))
+            if key == "census":
+                d = f.geom.distance(ctx.p5186)
+                if nearest is None or d < nearest[0]:
+                    nearest = (d, nm, g)
+    if nearest and nearest[0] > 0:
+        from shapely.ops import nearest_points
+        pt = nearest_points(nearest[2], ctx.pweb)[0]
+        cv.callout(f"{nearest[1]} 동시센서스 지역\n대상지로부터 {_dist_txt(nearest[0])}", (pt.x, pt.y),
+                   (st["callout_dx"], st["callout_dy"]), color="#e65100", fs=11, away_from=ctx.center)
+    draw_parcel(cv, ctx.pweb, fs=13)
+    leg = [Patch(fc="#ffb74d", ec="#e65100", alpha=0.7, label="겨울철 조류 동시센서스 지역"),
+           Patch(fc="#ce93d8", ec="#6a1b9a", alpha=0.7, label="철새도래지"),
+           Patch(fc="none", ec="#e60000", lw=2, label="대상지")]
+    cv.decorate(legend=leg)
+
+
+# ------------------------------------------------------------------ 산사태위험지도 (자료 연동 전: 안내 그림)
+def map_landslide(ctx: Ctx, st: dict, cv: MapCanvas):
+    draw_parcel(cv, ctx.pweb, fs=14)
+    x, y = cv.rel(0.5, 0.88)
+    cv.ax.text(x, y, "산사태위험지도(산림청 산사태정보시스템)에서 등급 확인 후 교체 필요",
+               fontsize=15, fontweight="bold", color="#b71c1c", ha="center", va="center", zorder=60,
+               bbox=dict(fc="white", ec="#b71c1c", alpha=0.95, pad=6))
+    cv.decorate(legend=[Patch(fc="none", ec="#e60000", lw=2, label="대상지")])
+
+
 FUNCS = dict(loc=map_loc, eco=map_eco, forest_type=map_forest_type, forest_age=map_forest_age,
-             ridge=map_ridge, slope=map_slope, basin=map_basin, water=map_water)
+             ridge=map_ridge, slope=map_slope, basin=map_basin, water=map_water,
+             census=map_census, landslide=map_landslide)
 
 
 def render(ctx: Ctx, key: str, settings: dict | None = None) -> str:

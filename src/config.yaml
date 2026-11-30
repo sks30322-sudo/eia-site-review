@@ -52,6 +52,7 @@ layers:
     park:           {api: [LT_C_WGISNPGUG, LT_C_WGISNPDO, LT_C_WGISNPGUN], api_name: [park_name], title: 자연공원}
     forest_gene:    {api: LT_C_UF151, api_filter: {uname: [산림유전자원보호구역]}, api_name: "{sido_name} {sigg_name} {uname}", title: 산림유전자원보호구역}
     baekdu:         {api: LT_C_UF901, api_name: [uname], title: 백두대간 보호지역}
+    forest_protect: {api: LT_C_UF151, api_name: "{sigg_name} {uname}", title: 산림보호구역, radius: 5000}   # 모든 구분(육상태양광 회피지역)
     heritage:       {api: LT_C_UO301, api_name: [uname], title: 국가유산보호구역, radius: 5000}
     # --- NAS shp만 사용 (V-World에 레이어 없음) ---
     eco_landscape:  {path: "각종 보호지역 shp/시도생태경관보전지역.shp", enc: utf-8, name: ORIG_NAME, title: 생태경관보전지역}
