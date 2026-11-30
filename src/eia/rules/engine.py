@@ -68,6 +68,23 @@ def heritage_txt(e: dict | None) -> str:
     return f"해당없음 (최근접 {nm} {km(e['dist_m'])} 이격)"
 
 
+def wetland_txt(w: dict | None, mg: dict | None) -> str:
+    """② 습지보호지역·습지주변관리지역 500m 이내 여부."""
+    hits = []
+    for e in (w, mg):
+        if not e or e.get("error"):
+            continue
+        if e.get("inside"):
+            hits.append(f"{e['title']}({e.get('name') or '-'}) 저촉")
+        elif _near(e):
+            hits.append(f"{e['title']}({e.get('name') or '-'}) {km(e['dist_m'])} 이격")
+    if hits:
+        return "해당 (" + ", ".join(hits) + ", 관계기관 협의 필요)"
+    if not w or w.get("error"):
+        return "자료 확인 필요"
+    return "해당없음"
+
+
 def _ox(flag: bool) -> str:
     return "O" if flag else "X"
 
@@ -238,7 +255,7 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
          "value": "추후 정밀검토 및 현장조사 필요 ⇒ 경사도 20°이상 "
                   + (f"{pct(g20)}" + ("(참고값)" if ref_only else "") if g20 is not None else "확인 필요")
                   + (f", 임상도 {age_txt}" if age_txt else "")},
-        {"label": "습지주변관리지역", "value": yn(pro.get("wetland"), NEAR)},
+        {"label": "습지주변관리지역", "value": wetland_txt(pro.get("wetland"), pro.get("wetland_mgmt"))},
         {"label": "생태경관보전지역(예정지 포함)", "value": yn(pro.get("eco_landscape"), NEAR)},
         {"label": "자연공원의 경계선", "value": yn(pro.get("park"), NEAR)},
         {"label": "야생동식물보호구역", "value": yn(pro.get("wildlife"), NEAR)},

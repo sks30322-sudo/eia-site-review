@@ -22,15 +22,39 @@ layers:
     - {path: "수질오염총량관리지역/수질오염총량단위유역/(한강수계)_2단계유역도/han_step2_특대유역.shp", enc: cp949, name: 특대유역, crs: "EPSG:5181", label: 팔당호 특별대책지역}
     - {path: "수질오염총량관리지역/수질오염총량단위유역/(금강수계)_4단계유역도/geum_step4_특대유역.shp", enc: cp949, name: 특대유역, crs: "EPSG:5181", label: 대청호 특별대책지역}
 
-  protect:  # 보호지역 최근접 이격거리
-    wetland:        {path: "각종 보호지역 shp/습지보호지역.shp", enc: utf-8, name: ORIG_NAME, title: 습지보호지역}
-    wetland_sido:   {path: "각종 보호지역 shp/시도습지보호지역.shp", enc: utf-8, name: ORIG_NAME, title: 시도습지보호지역}
-    wildlife:       {path: "각종 보호지역 shp/야생생물보호구역.shp", enc: utf-8, name: ORIG_NAME, title: 야생생물보호구역}
-    wildlife_sp:    {path: "각종 보호지역 shp/야생생물특별보호구역.shp", enc: utf-8, name: ORIG_NAME, title: 야생생물특별보호구역}
-    park:           {path: "각종 보호지역 shp/자연공원.shp", enc: utf-8, name: ORIG_NAME, title: 자연공원}
+  # 보호지역 최근접 이격거리
+  #   api: V-World 코드(목록 가능), api_filter: {속성: [값]}, api_name: 이름 속성 목록(앞에서부터) 또는 "{속성} {속성}" 형식
+  #   path: NAS shp(목록이면 앞에서부터 있는 것 하나), paths: 여러 shp 모두 사용
+  #   api와 shp가 함께 있으면 API 실패 시 shp로 대체, merge: true면 API와 shp를 합쳐서 사용
+  protect:
+    # --- V-World API와 NAS shp를 함께 사용 (API에 빠진 지역 있음: 연안습지 / 일부 상수원) ---
+    wetland:
+      api: LT_C_UM901
+      api_filter: {uname: [습지보호지역]}
+      api_name: "{sigg_name} {uname}"
+      paths: ["각종 보호지역 shp/습지보호지역.shp", "각종 보호지역 shp/시도습지보호지역.shp"]   # 모두 사용
+      merge: true
+      enc: utf-8
+      name: ORIG_NAME
+      title: 습지보호지역
+    water_source:
+      api: LT_C_UM710
+      api_name: [remark, alias]
+      path: "각종 보호지역 shp/상수원보호구역.shp"
+      merge: true
+      enc: utf-8
+      name: ORIG_NAME
+      title: 상수원보호구역
+    # --- V-World API로 대체 (API 실패 시에만 shp 사용) ---
+    wetland_mgmt:   {api: LT_C_UM901, api_filter: {uname: [습지주변관리지역]}, api_name: "{sigg_name} {uname}", title: 습지주변관리지역}
+    wildlife:       {api: LT_C_UM221, api_filter: {uname: ["야생동·식물보호구역"]}, api_name: "{sido_name} {sigg_name} 야생생물보호구역", path: "각종 보호지역 shp/야생생물보호구역.shp", enc: utf-8, name: ORIG_NAME, title: 야생생물보호구역}
+    wildlife_sp:    {api: LT_C_UM221, api_filter: {uname: ["야생동·식물특별보호구역"]}, api_name: "{sido_name} {sigg_name} 야생생물특별보호구역", path: "각종 보호지역 shp/야생생물특별보호구역.shp", enc: utf-8, name: ORIG_NAME, title: 야생생물특별보호구역}
+    park:           {api: [LT_C_WGISNPGUG, LT_C_WGISNPDO, LT_C_WGISNPGUN], api_name: [park_name], path: "각종 보호지역 shp/자연공원.shp", enc: utf-8, name: ORIG_NAME, title: 자연공원}
+    forest_gene:    {api: LT_C_UF151, api_filter: {uname: [산림유전자원보호구역]}, api_name: "{sido_name} {sigg_name} {uname}", path: "각종 보호지역 shp/산림유전자보호구역 지정현황/산림유전자원보호구역.shp", enc: utf-8, name: ORIG_NAME, title: 산림유전자원보호구역}
+    baekdu:         {api: LT_C_UF901, api_name: [uname], path: "각종 보호지역 shp/백두대간 보호지역/백두대간 보호지역.shp", enc: utf-8, name: ALIAS, title: 백두대간 보호지역}
+    heritage:       {api: LT_C_UO301, api_name: [uname], title: 국가유산보호구역, radius: 5000}
+    # --- NAS shp만 사용 (V-World에 레이어 없음) ---
     eco_landscape:  {path: "각종 보호지역 shp/시도생태경관보전지역.shp", enc: utf-8, name: ORIG_NAME, title: 생태경관보전지역}
-    forest_gene:    {path: "각종 보호지역 shp/산림유전자보호구역 지정현황/산림유전자원보호구역.shp", enc: utf-8, name: ORIG_NAME, title: 산림유전자원보호구역}
-    water_source:   {path: "각종 보호지역 shp/상수원보호구역.shp", enc: utf-8, name: ORIG_NAME, title: 상수원보호구역}
     riparian:       {path: "각종 보호지역 shp/수변구역.shp", enc: cp949, name: ALIAS, title: 수변구역}
     fishery:        {path: "각종 보호지역 shp/수산자원보호구역.shp", enc: utf-8, name: ORIG_NAME, title: 수산자원보호구역}
     migratory:      {path: "각종 보호지역 shp/철새도래지.shp", enc: cp949, name: HBTT_NM, title: 철새도래지}
@@ -42,8 +66,6 @@ layers:
       name: Name
       title: 겨울철 조류 동시센서스 지역
     inland_wetland: {path: "국립생태원_내륙습지 공간데이터 및 속성정보_20220720/Wetlands_Inventory_2,704_EPSG5186.shp", enc: utf-8, name: NAME, title: 내륙습지}
-    baekdu:         {path: "각종 보호지역 shp/백두대간 보호지역/백두대간 보호지역.shp", enc: utf-8, name: ALIAS, title: 백두대간 보호지역}
-    heritage:       {api: LT_C_UO301, name: uname, title: 국가유산보호구역, radius: 5000}
 
   small_river: {path: "하천관련/하천/소하천.shp", enc: utf-8, name: ALIAS}
   reservoir:   {path: "하천관련/하천수계도/N3A_E0032111/N3A_E0032111.shp", enc: cp949}
