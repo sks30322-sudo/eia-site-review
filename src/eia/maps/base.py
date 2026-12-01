@@ -184,12 +184,9 @@ def draw_geom(ax, g, **kw):
             draw_geom(ax, p, **kw)
 
 
-def draw_parcel(canvas: MapCanvas, parcel_web, label=True, fs=16, fill_alpha=0.10, style="halo"):
+def draw_parcel(canvas: MapCanvas, parcel_web, fill_alpha=0.10, style="halo"):
+    """대상지 경계. 도면 안에는 글자를 넣지 않는다(이름은 범례에만 표기)."""
     ax = canvas.ax
     if style == "halo":
         draw_geom(ax, parcel_web, facecolor="none", edgecolor="white", linewidth=5.5, zorder=19)
     draw_geom(ax, parcel_web, facecolor=(1, 0, 0, fill_alpha), edgecolor="#e60000", linewidth=2.8, zorder=20)
-    if label:
-        c = parcel_web.representative_point()
-        ax.annotate("대상지", (c.x, c.y), ha="center", va="center", fontsize=fs, fontweight="bold",
-                    color="#e60000", zorder=30, path_effects=HALO)

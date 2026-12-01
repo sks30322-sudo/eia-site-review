@@ -98,7 +98,7 @@ def draw_flow_check(parcel4326, flow: dict, out) -> str:
     cv = MapCanvas(((x0 + x1) / 2, (y0 + y1) / 2), max(width, 2000), aspect, "Base", 0.85, lat=lat)
     cv.draw(line, color="white", linewidth=6, zorder=7)
     cv.draw(line, color="#d50000", linewidth=3, zorder=8)
-    draw_parcel(cv, site, label=False)
+    draw_parcel(cv, site)
     cv.ax.plot(origin.x, origin.y, "^", color="#1b5e20", ms=11, zorder=25)
     total_web = line.length
     length = flow.get("length_m") or 1
@@ -205,7 +205,7 @@ def map_loc(ctx: Ctx, st: dict, cv: MapCanvas):
                 leg.append(Line2D([0], [0], color="#ffe600", lw=3, ls=(0, (5, 3)),
                                   label=f"수질오염총량 단위유역 경계({main['name']})"))
                 break
-    draw_parcel(cv, ctx.pweb, fs=17, fill_alpha=0.0)
+    draw_parcel(cv, ctx.pweb, fill_alpha=0.0)
     ax = cv.ax
     if crossing:
         e = a["ridge"]["crossing"][0]
@@ -232,9 +232,10 @@ def map_eco(ctx: Ctx, st: dict, cv: MapCanvas):
             continue
         u = to_web(unary_union([g.buffer(0) for g in grp[k]]))
         cv.draw(u, facecolor=col[k], edgecolor="#222222", linewidth=1.0, alpha=0.92 if k != "3" else 0.0, zorder=5)
-    draw_parcel(cv, ctx.pweb, fs=16, fill_alpha=0.10)
+    draw_parcel(cv, ctx.pweb, fill_alpha=0.10)
     h = [Patch(fc=col["1"], ec="black", label="1등급"), Patch(fc=col["2"], ec="black", label="2등급"),
-         Patch(fc="white", ec="black", label="3등급"), Patch(fc="#ffaa00", ec="black", label="별도관리지역")]
+         Patch(fc="white", ec="black", label="3등급"), Patch(fc="#ffaa00", ec="black", label="별도관리지역"),
+         Patch(fc=(1, 0, 0, 0.1), ec="#e60000", lw=2, label="대상지")]
     leg = cv.decorate(legend=h, legend_title="생태자연도",
                       legend_kw=dict(fontsize=13, title_fontsize=14, framealpha=1.0, edgecolor="black",
                                      fancybox=False, borderpad=0.8, handlelength=2.4,
@@ -259,7 +260,7 @@ def _forest(ctx, cv, field, colors):
             continue
         present.add(k)
         cv.draw(gw, facecolor=colors.get(k, "#cccccc"), edgecolor="#555555", linewidth=0.3, alpha=0.65, zorder=5)
-    draw_parcel(cv, ctx.pweb, label=False, fill_alpha=0.0)
+    draw_parcel(cv, ctx.pweb, fill_alpha=0.0)
     leg = [Patch(fc=colors[k], ec="#555", alpha=0.7, label=k) for k in colors if k in present]
     leg.append(Patch(fc="none", ec="#e60000", lw=2, label="대상지"))
     cv.decorate(legend=leg)
@@ -302,7 +303,7 @@ def map_ridge(ctx: Ctx, st: dict, cv: MapCanvas):
             pt = target.intersection(ctx.pweb.buffer(200)).representative_point()
             cv.callout(f"{e['name']}\n(대상지 통과 약 {e['cross_m']:,}m)", (pt.x, pt.y),
                        (st["callout_dx"], st["callout_dy"]), color="#4a148c", away_from=ctx.center)
-    draw_parcel(cv, ctx.pweb, fs=13)
+    draw_parcel(cv, ctx.pweb)
     leg = [Line2D([0], [0], color=colors[c], lw=3, label=c) for c in colors if c in present]
     leg.append(Patch(fc="none", ec="#e60000", lw=2, label="대상지"))
     cv.decorate(legend=leg)
@@ -335,7 +336,7 @@ def map_slope(ctx: Ctx, st: dict, cv: MapCanvas):
     colors = ["#2e7d32", "#9ccc65", "#ffee58", "#ffa726", "#ef5350", "#8e0000"]
     cv.ax.pcolormesh(X, Y, S, cmap=ListedColormap(colors), norm=BoundaryNorm([0, 5, 10, 15, 20, 25, 90], 6),
                      alpha=0.6, zorder=5, shading="flat")
-    draw_parcel(cv, ctx.pweb, label=False, fill_alpha=0.0)
+    draw_parcel(cv, ctx.pweb, fill_alpha=0.0)
     names = ["5° 미만", "5~10°", "10~15°", "15~20°", "20~25°", "25° 이상"]
     leg = [Patch(fc=c, ec="none", alpha=0.7, label=n) for c, n in zip(colors, names)]
     leg.append(Patch(fc="none", ec="#e60000", lw=2, label="대상지"))
@@ -361,7 +362,7 @@ def map_basin(ctx: Ctx, st: dict, cv: MapCanvas):
     if main:
         b = ctx.analysis["basin"]["main"]
         cv.callout(f"{main}\n({b['label']})", ctx.center, (st["callout_dx"], st["callout_dy"]), fs=15)
-    draw_parcel(cv, ctx.pweb, label=False, fill_alpha=0.0)
+    draw_parcel(cv, ctx.pweb, fill_alpha=0.0)
     leg = [Patch(fc="#ffcc80", ec="#1a237e", alpha=0.6, label=f"{main or '해당'} 단위유역"),
            Patch(fc="#b3e5fc", ec="#1a237e", alpha=0.6, label="인접 단위유역"),
            Patch(fc="none", ec="#e60000", lw=2, label="대상지")]
@@ -425,7 +426,7 @@ def map_water(ctx: Ctx, st: dict, cv: MapCanvas):
             pt = nearest_points(g, ctx.pweb)[0]
             cv.callout(f"{tgt['name']}({tgt['cat']})\n대상지 경계로부터 {_dist_txt(tgt['dist_m'])}", (pt.x, pt.y),
                        (st["callout_dx"], st["callout_dy"]), fs=11, away_from=ctx.center)
-    draw_parcel(cv, ctx.pweb, fs=13)
+    draw_parcel(cv, ctx.pweb)
     leg = [Patch(fc="#1565c0", ec="#0d47a1", alpha=0.8, label="국가·지방하천"),
            Patch(fc="#80deea", ec="#00838f", alpha=0.6, label="소하천구역"),
            Patch(fc="#4fc3f7", ec="#0277bd", label="하천 수면"),
@@ -462,7 +463,7 @@ def map_census(ctx: Ctx, st: dict, cv: MapCanvas):
         pt = nearest_points(nearest[2], ctx.pweb)[0]
         cv.callout(f"{nearest[1]} 동시센서스 지역\n대상지로부터 {_dist_txt(nearest[0])}", (pt.x, pt.y),
                    (st["callout_dx"], st["callout_dy"]), color="#e65100", fs=11, away_from=ctx.center)
-    draw_parcel(cv, ctx.pweb, fs=13)
+    draw_parcel(cv, ctx.pweb)
     leg = [Patch(fc="#ffb74d", ec="#e65100", alpha=0.7, label="겨울철 조류 동시센서스 지역"),
            Patch(fc="#ce93d8", ec="#6a1b9a", alpha=0.7, label="철새도래지"),
            Patch(fc="none", ec="#e60000", lw=2, label="대상지")]
@@ -492,7 +493,7 @@ def map_landslide(ctx: Ctx, st: dict, cv: MapCanvas):
                    color="#b71c1c", ha="center", va="center", zorder=60,
                    bbox=dict(fc="white", ec="#b71c1c", alpha=0.95, pad=6))
         ok = False
-    draw_parcel(cv, ctx.pweb, fs=14, fill_alpha=0.0)
+    draw_parcel(cv, ctx.pweb, fill_alpha=0.0)
     leg = ([Patch(fc=c, ec="none", alpha=0.85, label=f"{g}등급") for g, c in LS_COLORS.items()] if ok else [])
     leg.append(Patch(fc="none", ec="#e60000", lw=2, label="대상지"))
     cv.decorate(legend=leg, legend_title="산사태위험등급")
