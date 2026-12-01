@@ -280,14 +280,10 @@ if pj() is None:
     st.stop()
 
 P = pj()
-CORRECTED = bool((P.analysis.get("water") or {}).get("reservoir_corrected")) if P.analysis else False
 with st.container(horizontal=True, vertical_alignment="center", gap="small"):
     st.image(str(Path(__file__).resolve().parent / "icon.png"), width=44)
     st.title(P.site, width="content")
 st.caption(f"사업 유형: {PROJECT_TYPES.get(P.project_type, P.project_type)} · 마지막 저장 {P.updated or '-'}")
-if CORRECTED:
-    st.warning("이전 버전이 **하천 수면 자료를 저수지로 잘못 계산**한 값과 문구를 '확인 필요'로 바꿨습니다. "
-               "④ 문구 검토·수정에서 확인한 뒤 ⑤에서 hwpx를 다시 생성하세요. **이미 만든 hwpx 파일은 바뀌지 않습니다.**")
 tabs = st.tabs(TAB_NAMES)
 
 # ====================================================================== ① 대상지
