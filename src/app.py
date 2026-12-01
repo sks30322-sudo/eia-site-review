@@ -333,7 +333,7 @@ with tabs[0]:
                 except Exception as e:
                     st.error(config.mask(str(e)))
         elif src == "shp 파일":
-            with st.expander("📌 shp 파일 준비 방법 (좌표계·폴리곤)", expanded=True):
+            with st.expander("📌 shp 파일 준비 방법 (좌표계·폴리곤)", expanded=False):
                 st.markdown(SHP_HELP)
             idir = config.input_dir()
             cands = sorted(glob.glob(str(idir / "**" / "*.shp"), recursive=True)) if idir else []
