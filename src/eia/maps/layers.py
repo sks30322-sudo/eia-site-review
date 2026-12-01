@@ -12,6 +12,7 @@ from shapely.geometry import box
 from shapely.ops import unary_union
 
 from .. import config, gisio
+from ..rules.engine import lake_dist
 from ..parcel import to_work
 from .base import DARK, HALO, WEB, MapCanvas, draw_parcel, to_web
 
@@ -41,6 +42,11 @@ SPEC = {
     "landslide": dict(aspect=1.75, width_m=3000, layer="Base", alpha=0.6),
 }
 MAPS = list(MAP_TITLES)
+# 지도 비율 = 검토서 그림 상자 비율 (생태자연도 한 쪽, 그 외 한 쪽 2개) — eia.layout
+from .. import layout as _layout  # noqa: E402
+
+for _k in SPEC:
+    SPEC[_k]["aspect"] = _layout.aspect(_k)
 # 사업 유형별 지도 (작성예시 구성)
 TYPE_MAPS = {
     "golf": ["loc", "eco", "forest_type", "forest_age", "ridge", "slope", "basin", "water"],
@@ -303,10 +309,34 @@ def map_water(ctx: Ctx, st: dict, cv: MapCanvas):
     from ..analysis import water as wt
     R = _radius(cv, ctx)
     eb = _ebox(cv)
-    for f in gisio.load_layer(config.layer("reservoir"), ctx.p5186, R):
+    for f in gisio.load_layer(config.layer("river_surface"), ctx.p5186, R):
         cv.draw(to_web(f.geom), facecolor="#4fc3f7", edgecolor="#0277bd", linewidth=0.8, alpha=0.8, zorder=6)
     for f in gisio.load_layer(config.layer("small_river"), ctx.p5186, R):
         cv.draw(to_web(f.geom), facecolor="#80deea", edgecolor="#00838f", linewidth=0.4, alpha=0.5, zorder=5)
+    has_lake = False
+    if config.lake_files():                       # 수치지형도 저수지·호소(이름 있는 도형)
+        for i, (d, f) in enumerate(wt.lake_features(ctx.p5186, R)[0]):
+            g = to_web(f.geom)
+            if not g.intersects(eb):
+                continue
+            has_lake = True
+            cv.draw(g, facecolor="#7e57c2", edgecolor="#4527a0", linewidth=1.2, alpha=0.8, zorder=7)
+            if i == 0 or f.geom.area >= 100000:   # 최근접과 큰 저수지만 이름 표기
+                pt = g.intersection(eb).representative_point()
+                label = str(f.get("NAME", "")).strip()
+                if i == 0 and d > 0:
+                    label += f"\n{lake_dist(d)}"
+                xmin, xmax, ymin, ymax = cv.extent             # 이름표가 도면 밖으로 잘리지 않게
+                mx, my = (xmax - xmin) * 0.07, (ymax - ymin) * 0.07
+                tx = pt.x
+                if i == 0:                                     # 최근접 이름표는 도형을 가리지 않게 옆에 둔다
+                    left, right = g.intersection(eb).bounds[0], g.intersection(eb).bounds[2]
+                    side = (xmax - xmin) * 0.085
+                    tx = right + side if right + 2 * side < xmax else left - side
+                cv.ax.text(min(max(tx, xmin + mx), xmax - mx), min(max(pt.y, ymin + my), ymax - my), label,
+                           fontsize=11 if i == 0 else 10, color="#311b92", fontweight="bold", zorder=45,
+                           ha="center", va="center", bbox=dict(fc="white", ec="#4527a0" if i == 0 else "none",
+                                                               alpha=0.9, pad=2))
     labeled = set()
     try:
         rivers = wt.river_features(ctx.p5186, R)
@@ -334,7 +364,8 @@ def map_water(ctx: Ctx, st: dict, cv: MapCanvas):
     draw_parcel(cv, ctx.pweb, fs=13)
     leg = [Patch(fc="#1565c0", ec="#0d47a1", alpha=0.8, label="국가·지방하천"),
            Patch(fc="#80deea", ec="#00838f", alpha=0.6, label="소하천구역"),
-           Patch(fc="#4fc3f7", ec="#0277bd", label="저수지·호소"),
+           Patch(fc="#4fc3f7", ec="#0277bd", label="하천 수면"),
+           *([Patch(fc="#7e57c2", ec="#4527a0", label="저수지·호소")] if has_lake else []),
            Patch(fc="none", ec="#e60000", lw=2, label="대상지")]
     cv.decorate(legend=leg)
 
@@ -408,9 +439,28 @@ FUNCS = dict(loc=map_loc, eco=map_eco, forest_type=map_forest_type, forest_age=m
              census=map_census, landslide=map_landslide)
 
 
+WATER_MAX_WIDTH = 11000
+
+
+def water_width(ctx: Ctx, width_m: float) -> float:
+    """최근접 저수지·호소 전체가 수계도 안에 들어오는 폭 (현재 폭 이상, 최대 WATER_MAX_WIDTH)."""
+    from ..analysis import water as wt
+    if not config.lake_files():
+        return width_m
+    named = wt.lake_features(ctx.p5186, config.radius("lake"))[0]
+    if not named:
+        return width_m
+    c, (x0, y0, x1, y1) = ctx.p5186.envelope.centroid, named[0][1].geom.bounds
+    half_w = max(abs(x0 - c.x), abs(x1 - c.x), max(abs(y0 - c.y), abs(y1 - c.y)) * SPEC["water"]["aspect"])
+    return max(width_m, min(round(half_w * 2 * 1.12, -2), WATER_MAX_WIDTH))
+
+
 def render(ctx: Ctx, key: str, settings: dict | None = None) -> str:
-    st = dict(default_settings(ctx)[key])
+    default = default_settings(ctx)[key]
+    st = dict(default)
     st.update((settings or {}).get(key) or {})
+    if key == "water" and st["width_m"] == default["width_m"]:       # 폭을 직접 바꾸지 않은 경우만 자동 확대
+        st["width_m"] = water_width(ctx, st["width_m"])
     cv = _canvas(ctx, key, st)
     FUNCS[key](ctx, st, cv)
     ctx.out_dir.mkdir(parents=True, exist_ok=True)

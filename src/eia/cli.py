@@ -1,7 +1,6 @@
 """명령줄 실행.
 
-예) python -m eia.cli --site "○○면 ○○리" --address "○○도 ○○시 ○○면 ○○리 산00-0"
-    python -m eia.cli --site 신현리 --shp "1. 대상지 자료/신현리 자연장/대상지.shp" --address "경기도 광주시 신현동 ..."
+예) python -m eia.cli --site 시험대상지 --shp "대상지.shp" --address "○○도 ○○시 ○○동 ..."
     python -m eia.cli --site "○○면 ○○리" --only build      (저장된 project.json 재사용)
 """
 from __future__ import annotations

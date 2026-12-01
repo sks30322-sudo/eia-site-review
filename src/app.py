@@ -15,8 +15,9 @@ import streamlit as st
 from eia import config, parcel, pipeline, updater
 from eia.maps.layers import MAP_TITLES, MAPS
 from eia.project import PROJECT_TYPES, Project
+from eia.rules.engine import lake_dist
 
-st.set_page_config(page_title="환경입지검토서 작성", page_icon="🗺️", layout="wide")
+st.set_page_config(page_title="환경입지검토서 작성", page_icon=str(Path(__file__).resolve().parent / "icon.png"), layout="wide")
 
 # 페이지 언어를 한국어로 표시하고 번역 제안 차단 (Streamlit 기본값 lang="en" 때문에 Edge가 번역을 제안함)
 import streamlit.components.v1 as _components  # noqa: E402
@@ -73,7 +74,7 @@ def project_type_block(new_project: bool):
             p.project_type = sel
             p.content = None                     # 유형별 검토문구 구성이 달라 다시 생성
             p.save()
-            st.toast(f"사업 유형 변경: {PROJECT_TYPES[sel]} — ③ 지도와 ④ 검토문구를 확인하세요")
+            st.toast(f"사업 유형 변경: {PROJECT_TYPES[sel]} — ③ 항목별 분석도와 ④ 문구 검토·수정을 확인하세요")
             st.rerun()
     tpl = config.template_path(sel)
     st.caption(f"양식: {tpl.name}" + ("" if tpl.exists() else " — ❌ 파일 없음(⚙️ 설정 확인)"))
@@ -132,6 +133,56 @@ def progress_cb(bar):
     return lambda f, m: bar.progress(min(max(f, 0.0), 1.0), text=m)
 
 
+TAB_NAMES = ["① 대상지 개요", "② 종합분석", "③ 항목별 분석도", "④ 문구 검토·수정", "⑤ 입지검토서(hwpx) 생성"]
+
+
+def comma_input(box, label: str, key: str, get, put, unit: str, help: str | None = None):
+    """천단위 쉼표로 표시하는 숫자 입력칸. 숫자 입력칸(number_input)은 쉼표를 지원하지 않아 글자 입력칸을 쓴다.
+    get()은 현재 값, put(v)은 입력값(0 이상 정수) 저장."""
+    shown = f"{get() or 0:,.0f}"
+    if key not in st.session_state or st.session_state.get(key + "_src") != shown:   # 다른 동작으로 값이 바뀜
+        st.session_state[key] = st.session_state[key + "_src"] = shown
+
+    def changed():
+        text = st.session_state[key].replace(",", "").replace(unit, "").strip()
+        try:
+            v = float(text or 0)
+            if not 0 <= v < 1e12:
+                raise ValueError
+            put(float(round(v)))
+        except ValueError:
+            st.toast("0 이상의 숫자를 입력하세요. 이전 값으로 되돌렸습니다.")
+        st.session_state[key] = st.session_state[key + "_src"] = f"{get() or 0:,.0f}"
+
+    box.text_input(label, key=key, on_change=changed, help=help)
+
+
+def area_input(P: Project):
+    comma_input(st, "면적(㎡) — 경계에서 자동 계산, 수정 가능", f"area_{P.site}",
+                lambda: P.area_m2, lambda v: setattr(P, "area_m2", v), "㎡")
+
+
+def water_summary(w: dict) -> str:
+    """소하천·저수지 최근접 결과를 문장으로 (소하천 거리는 천단위 쉼표, 저수지는 km 근삿값)."""
+    sm = w.get("small")
+    a = f"{sm['name']} (이격 {sm['dist_m']:,}m)" if sm else "반경 내 없음"
+    rs, status = w.get("reservoir"), w.get("reservoir_status") or "자료 미확보"
+    if rs and status == "수치지형도":
+        b = (f"{rs['name']} {lake_dist(rs['dist_m'])}" if rs.get("dist_m") is not None
+             else "반경 5km 내 이름 있는 저수지·호소 없음")
+        eff = rs.get("eff_1000m3")
+        b += (f" · 유효저수량 약 {eff / 10:,.1f}만㎥" if eff else " · 유효저수량 확인 필요")
+        b += f" (수치지형도 경계 기준 · 300m 이내 {rs['within300']:,}개)"
+        if rs.get("spec_note"):
+            b += f"  \n:red[{rs['spec_note']}]"
+        un = rs.get("unnamed_near")
+        if un:
+            b += f"  \n:red[확인 필요] 300m 안에 이름 없는 수면 {un['area_m2']:,}㎡ ({lake_dist(un['dist_m'])})"
+    else:
+        b = f":red[확인 필요] ({status})"
+    return f"**소하천** {a}  \n**저수지·호소** {b}"
+
+
 def save_upload(up, sub="inputs") -> str:
     d = pj().dir / sub
     d.mkdir(parents=True, exist_ok=True)
@@ -174,6 +225,7 @@ with st.sidebar:
         show_diag(diag())
         c1, c2 = st.columns(2)
         if c1.button("다시 점검"):
+            config.reset_search()
             st.session_state.pop("diag", None)
             st.rerun()
         if c2.button("🔍 NAS 자동 찾기"):
@@ -214,9 +266,9 @@ with st.sidebar:
     if pj():
         st.divider()
         P_ = pj()
-        steps = [("① 대상지", bool(P_.parcel)), ("② 분석", bool(P_.analysis)),
-                 ("③ 지도", bool(P_.maps) and not pipeline.missing_maps(P_)),
-                 ("④ 검토문구", bool(P_.content)), ("⑤ hwpx 생성", P_.hwpx_path.exists())]
+        steps = list(zip(TAB_NAMES, [bool(P_.parcel), bool(P_.analysis),
+                                     bool(P_.maps) and not pipeline.missing_maps(P_),
+                                     bool(P_.content), P_.hwpx_path.exists()]))
         done = sum(ok for _, ok in steps)
         st.progress(done / len(steps), text=f"**진행 상태** {done}/{len(steps)} ({done * 100 // len(steps)}%)")
         nxt = next((n for n, ok in steps if not ok), None)
@@ -228,9 +280,15 @@ if pj() is None:
     st.stop()
 
 P = pj()
-st.title(f"🗺️ {P.site}")
+CORRECTED = bool((P.analysis.get("water") or {}).get("reservoir_corrected")) if P.analysis else False
+with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+    st.image(str(Path(__file__).resolve().parent / "icon.png"), width=44)
+    st.title(P.site, width="content")
 st.caption(f"사업 유형: {PROJECT_TYPES.get(P.project_type, P.project_type)} · 마지막 저장 {P.updated or '-'}")
-tabs = st.tabs(["① 대상지", "② 분석", "③ 지도", "④ 검토문구", "⑤ hwpx 생성"])
+if CORRECTED:
+    st.warning("이전 버전이 **하천 수면 자료를 저수지로 잘못 계산**한 값과 문구를 '확인 필요'로 바꿨습니다. "
+               "④ 문구 검토·수정에서 확인한 뒤 ⑤에서 hwpx를 다시 생성하세요. **이미 만든 hwpx 파일은 바뀌지 않습니다.**")
+tabs = st.tabs(TAB_NAMES)
 
 # ====================================================================== ① 대상지
 with tabs[0]:
@@ -284,9 +342,8 @@ with tabs[0]:
                 save("경계 불러옴")
                 st.rerun()
     with c2:
-        P.area_m2 = st.number_input("면적(㎡) — 경계에서 자동 계산, 수정 가능", value=float(P.area_m2 or 0), step=1.0,
-                                    format="%.0f")
-        st.caption(f"약 {P.area_m2 * 0.3025:,.0f}평")
+        area_input(P)
+        st.caption(f"약 {(P.area_m2 or 0) * 0.3025:,.0f}평")
         P.zoning = st.text_input("용도지역", P.zoning, placeholder="보전관리지역")
         P.date = st.text_input("작성년월", P.date or dt.date.today().strftime("%Y. %m"))
         if st.button("저장", key="save_site"):
@@ -327,9 +384,9 @@ with tabs[1]:
                 m["contour_field"] = st.text_input("표고 필드명(비우면 자동)", m.get("contour_field", ""))
             st.markdown("**자료 미확보 항목 수동 입력** (비우면 '확인 필요'로 기재)")
             e1, e2, e3 = st.columns(3)
-            v = e1.number_input("최근접 취수장 거리(m)", value=float(m["intake_dist_m"]) if m.get("intake_dist_m") is not None else 0.0,
-                                step=10.0, help="0이면 미입력으로 처리")
-            m["intake_dist_m"] = v if v > 0 else None
+            m.setdefault("intake_dist_m", None)
+            comma_input(e1, "최근접 취수장 거리(m)", f"intake_{P.site}", lambda: m.get("intake_dist_m"),
+                        lambda v: m.__setitem__("intake_dist_m", v if v > 0 else None), "m", help="0이면 미입력으로 처리")
             m["intake_name"] = e2.text_input("취수장 명칭", m.get("intake_name", ""))
             m["heritage"] = e3.text_input("문화재보호구역 검토 문구", m.get("heritage", ""))
             for k in ("dem_tif", "contour_shp", "contour_field"):
@@ -346,6 +403,7 @@ with tabs[1]:
             st.rerun()
 
         A = P.analysis
+        COMMA_COLS = {c: st.column_config.NumberColumn(c, format="localized") for c in ("이격(m)", "통과(m)")}
         if A:
             errs = {k: v["error"] for k, v in A.items() if isinstance(v, dict) and v.get("error")}
             for k, e in errs.items():
@@ -368,20 +426,20 @@ with tabs[1]:
                 rid = A.get("ridge", {})
                 st.dataframe(pd.DataFrame(rid.get("items", [])).rename(
                     columns={"name": "명칭", "cls": "구분", "dist_m": "이격(m)", "cross_m": "통과(m)"}),
-                    hide_index=True, use_container_width=True)
+                    hide_index=True, use_container_width=True, column_config=COMMA_COLS)
                 st.subheader("하천·저수지")
                 w = A.get("water", {})
                 st.dataframe(pd.DataFrame(w.get("rivers", [])).rename(
                     columns={"name": "하천", "cat": "구분", "dist_m": "이격(m)"}), hide_index=True,
-                    use_container_width=True)
-                st.write(f"소하천: {w.get('small')} · 저수지·호소: {w.get('reservoir')}")
+                    use_container_width=True, column_config=COMMA_COLS)
+                st.markdown(water_summary(w))
                 for e in w.get("errors", []):
                     st.warning(e)
             with r2:
                 st.subheader("보호지역 이격거리")
                 rows = [{"구분": v["title"], "저촉": "O" if v.get("inside") else "",
                          "이격(m)": v.get("dist_m"), "명칭": v.get("name")} for v in A.get("protect", {}).values()]
-                st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+                st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True, column_config=COMMA_COLS)
                 st.subheader("임상도")
                 fr = A.get("forest", {})
                 for lab, key in (("임상", "type"), ("영급", "age"), ("경급", "diameter")):
@@ -394,7 +452,7 @@ with tabs[1]:
 # ====================================================================== ③ 지도
 with tabs[2]:
     if not P.analysis:
-        st.warning("② 분석을 먼저 실행하세요.")
+        st.warning("② 종합분석을 먼저 실행하세요.")
     else:
         if not P.map_settings:
             P.map_settings = pipeline.default_map_settings(P)
@@ -406,7 +464,7 @@ with tabs[2]:
                 st.error(f"{MAP_TITLES[k]}: {e}")
             save("지도 작성 완료")
             st.rerun()
-        cB.caption("지도별 범위·이동·콜아웃 위치를 조정한 뒤 [다시 그리기]를 누르세요. "
+        cB.caption("각 지도의 [도면 수정]에서 범위·이동·콜아웃 위치를 바꾼 뒤 [다시 그리기]를 누르세요. "
                    "콜아웃 dx/dy는 지도 폭·높이 대비 비율(비우면 자동 배치).")
         from eia.maps import maps_for
         TMAPS = maps_for(P.project_type)
@@ -420,7 +478,7 @@ with tabs[2]:
                     p = P.maps.get(key)
                     if p and os.path.exists(p):
                         st.image(p, use_container_width=True)
-                    with st.expander("조정"):
+                    with st.expander("도면 수정"):
                         a1, a2, a3 = st.columns(3)
                         stg["width_m"] = a1.number_input("폭(m)", value=float(stg.get("width_m", 3000)), step=100.0,
                                                          key=f"w_{key}")
@@ -454,7 +512,7 @@ def text_to_lines(s):
 
 with tabs[3]:
     if not P.analysis:
-        st.warning("② 분석을 먼저 실행하세요.")
+        st.warning("② 종합분석을 먼저 실행하세요.")
     else:
         b1, b2 = st.columns([1, 3])
         regen = b1.button("↻ 규칙으로 문구 다시 생성", type="primary" if P.content is None else "secondary")
@@ -564,7 +622,7 @@ with tabs[3]:
 # ====================================================================== ⑤ hwpx
 with tabs[4]:
     if not (P.content and P.maps):
-        st.warning("④ 문구와 ③ 지도가 준비되어야 합니다.")
+        st.warning("③ 항목별 분석도와 ④ 문구 검토·수정이 준비되어야 합니다.")
     else:
         tpl = config.template_path(P.project_type)
         st.write(f"양식({PROJECT_TYPES.get(P.project_type)}): `{tpl}`")

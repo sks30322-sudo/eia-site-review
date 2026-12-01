@@ -16,7 +16,7 @@ pytestmark = pytest.mark.skipif(not os.environ.get("EIA_OUTPUT_DIR"), reason="EI
 def test_loads_project_and_tabs():
     at = AppTest.from_file(APP, default_timeout=120).run()
     assert not at.exception, at.exception
-    assert at.title[0].value.startswith("🗺️")
+    assert at.title[0].value and not at.title[0].value.startswith("🗺️")
     assert len(at.tabs) == 5
     # 분석 탭 지표
     labels = [m.label for m in at.metric]

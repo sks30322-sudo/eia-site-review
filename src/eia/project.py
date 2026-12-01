@@ -9,6 +9,7 @@ from pathlib import Path
 from shapely.geometry import mapping, shape
 
 from . import config
+from .rules.engine import drop_reservoir_claims
 
 PROJECT_TYPES = config.TYPE_LABELS          # general / golf / solar
 
@@ -66,7 +67,9 @@ class Project:
         p = config.output_dir(site) / "project.json"
         d = json.loads(p.read_text(encoding="utf-8"))
         known = {k: v for k, v in d.items() if k in cls.__dataclass_fields__}
-        return cls(**known)
+        pj = cls(**known)
+        drop_reservoir_claims(pj.analysis, pj.content)        # 이전 버전의 잘못된 저수지 값 보정
+        return pj
 
     @staticmethod
     def list_sites() -> list[str]:

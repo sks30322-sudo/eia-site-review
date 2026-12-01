@@ -16,6 +16,9 @@ from pathlib import Path
 from lxml import etree
 from PIL import Image
 
+from .. import layout
+from .fit import RATIO_STEPS, SPACING_STEPS, Fitter
+
 NS_HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
 NS_HC = "http://www.hancom.co.kr/hwpml/2011/core"
 NS_HH = "http://www.hancom.co.kr/hwpml/2011/head"
@@ -52,20 +55,20 @@ PROFILES = {
                  "forest_type": ("∎ 대상지 임상도 현황", 0), "forest_age": ("∎ 대상지 영급 현황", 0),
                  "ridge": ("∎ 대상지 주변 산줄기 현황", 0), "slope": ("∎ 경사도분석", 0),
                  "basin": ("∎ 수질오염총량단위유역 현황", 0), "water": ("∎ 대상지 주변 수계 현황", 0)},
-        "summary": "box", "page_break": "∎ 대상지 임상도 현황",
+        "summary": "box", "page_start": {"loc", "eco", "forest_type", "ridge", "basin"},
     },
     "general": {
         "maps": {"loc": ("∎ 대상지 위치도", 0), "eco": ("◎ 생태자연도 현황", 0),
                  "forest_type": ("◎ 임상도 현황", 0), "forest_age": ("◎ 임상도 현황", 1),
                  "ridge": ("∎ 대상지 주변 산줄기 현황", 0), "slope": ("∎ 경사도분석 결과", 0),
                  "basin": ("∎ 수질오염총량단위유역 현황", 0), "water": ("∎ 주변 수계도", 0)},
-        "summary": "review",
+        "summary": "review", "page_start": {"loc", "eco", "forest_type", "ridge", "basin"},
     },
     "solar": {
         "maps": {"eco": ("◎ 대상지 생태자연도 현황", 0), "forest_age": ("◎ 대상지 영급 현황", 0),
                  "landslide": ("◎ 대상지 산사태위험지 현황", 0), "ridge": ("◎ 대상지 주변 산줄기 현황", 0),
                  "census": ("◎ 대상지 주변 겨울철조류동시센서스지역 현황", 0), "slope": ("◎ 경사도 현황", 0)},
-        "summary": "review",
+        "summary": "review", "page_start": {"eco", "forest_age", "ridge", "slope"},
     },
 }
 
@@ -101,7 +104,12 @@ def template_tokens(d: "HwpxReport", profile: dict) -> set[str]:
         safe(lambda a=anchor, n=n: texts.append(txt(d.cell(d.tbl_after(a, n)[0], 1, 0))))
     for key in ("check1", "check2", "check3", "solar_avoid", "solar_careful"):
         safe(lambda k=key: value_cols(d.tbl_after(k)[0]))
-    label_txt = " ".join(labels)
+    # 값 칸을 뺀 양식 전체 글(항목명·법령 문구 등)에 있는 단어는 예시 값이 아니므로 제외
+    rest = txt(d.root)
+    for t in texts:
+        if t:
+            rest = rest.replace(t, " ", 1)
+    label_txt = " ".join(labels) + " " + rest
     toks = set()
     for t in texts:
         for w in re.split(r"[\s(),·․‣“”\"'%:※/]+", t):
@@ -126,6 +134,10 @@ class HwpxReport:
         self._charprs = {e.get("id"): e for e in self.header.iter(HH + "charPr")}
         self._color_cache: dict[tuple, str] = {}
         self.header_changed = False
+        self.fit_targets: list = []           # 한 쪽에 맞출 표
+        self.summary_tables: list = []        # 1쪽(개요·종합분석·입지검토 종합)에 모을 표
+        self.cover_base = None                # (표지 제목 표, 양식 표 높이, 양식 제목 계산 높이)
+        self.fit_log: list[str] = []
         self.modified: list = []          # 텍스트 변경 문단
         self.pic_paras: list = []         # (문단, 높이)
         self.new_images: dict[str, str] = {}
@@ -291,12 +303,16 @@ class HwpxReport:
         self._next_img += 1
         return i
 
-    def retarget_pic(self, pic, jpg: str, max_h: int) -> int:
+    def retarget_pic(self, pic, jpg: str, box_w: int, box_h: int) -> int:
+        """그림을 상자(box_w×box_h) 크기 그대로 넣는다. 이미지 비율이 다르면 가운데를 기준으로 잘라 채운다."""
         im = Image.open(jpg)
-        asp = im.width / im.height
-        Wd, Ht = PIC_W, int(round(PIC_W / asp))
-        if Ht > max_h:
-            Ht, Wd = max_h, int(round(max_h * asp))
+        Wd, Ht = int(box_w), int(box_h)
+        iw, ih = im.width, im.height
+        if iw / ih > Wd / Ht:                       # 이미지가 더 넓음 → 좌우 잘라냄
+            crop_w, crop_h = ih * Wd / Ht, ih
+        else:                                       # 이미지가 더 높음 → 위아래 잘라냄
+            crop_w, crop_h = iw, iw * Ht / Wd
+        cl, ct = (iw - crop_w) / 2, (ih - crop_h) / 2
 
         def sa(tag, **kw):
             e = pic.find(HP + tag)
@@ -320,9 +336,14 @@ class HwpxReport:
             x, y = {"pt0": (0, 0), "pt1": (Wd, 0), "pt2": (Wd, Ht), "pt3": (0, Ht)}[n]
             ch.set("x", str(x))
             ch.set("y", str(y))
-        DW, DH = im.width * 75, im.height * 75
-        sa("imgClip", left=0, right=DW, top=0, bottom=DH)
+        DW, DH = iw * 75, ih * 75
+        sa("imgClip", left=int(cl * 75), right=int((cl + crop_w) * 75), top=int(ct * 75),
+           bottom=int((ct + crop_h) * 75))
         sa("imgDim", dimwidth=DW, dimheight=DH)
+        om = pic.find(HP + "outMargin")              # 그림 바깥 여백 0
+        if om is not None:
+            for a in ("left", "right", "top", "bottom"):
+                om.set(a, "0")
         nid = self._new_img_id()
         pic.find(HC + "img").set("binaryItemIDRef", nid)
         sa("sz", width=Wd, height=Ht)
@@ -339,7 +360,7 @@ class HwpxReport:
         self.new_images[nid] = jpg
         return Ht
 
-    def set_image(self, key: str, jpg: str, donor_pic_para=None, anchor=("", 0)):
+    def set_image(self, key: str, jpg: str, donor_pic_para=None, anchor=("", 0), solo=False):
         """앵커 뒤 표 (0,0) 셀의 그림 교체. 그림이 없으면 donor 문단을 복제해 넣는다.
         셀에 그림이 여러 개면(예시의 범례 그림 등) 첫 그림만 남기고 나머지는 지운다."""
         tbl, j = self.tbl_after(*anchor)
@@ -362,12 +383,72 @@ class HwpxReport:
             pic.set("instid", str(random.randint(10 ** 8, 10 ** 9)))
             p0.addprevious(newp)
             p0.getparent().remove(p0)
-        ht = self.retarget_pic(pic, jpg, MAXH.get(key, MAXH_DEFAULT))
+        tc0 = sorted(self.cells(tbl), key=lambda x: x[0])[0][2]
+        box_w = int(tc0.find(HP + "cellSz").get("width"))
+        mar = tc0.find(HP + "cellMargin")
+        if mar is not None:                           # 그림 칸 안쪽 여백 0
+            for a in ("left", "right", "top", "bottom"):
+                mar.set(a, "0")
+        ht = self.retarget_pic(pic, jpg, box_w, self.box_height(key, anchor, tbl, solo))
         p = pic.getparent().getparent()
         self.pic_paras.append((p, ht))
-        tc0 = sorted(self.cells(tbl), key=lambda x: x[0])[0][2]
-        tc0.find(HP + "cellSz").set("height", str(ht + 700))
+        tc0.find(HP + "cellSz").set("height", str(ht))
         self._fix_tbl_height(tbl)
+
+    def _cell_margin(self, tc, tbl=None) -> int:
+        """셀 위+아래 안쪽 여백 (hasMargin=0 이면 표 기본 안쪽 여백)."""
+        if tc.get("hasMargin") == "1" and tc.find(HP + "cellMargin") is not None:
+            m = tc.find(HP + "cellMargin")
+        else:
+            t = tbl if tbl is not None else next(a for a in tc.iterancestors() if a.tag == HP + "tbl")
+            m = t.find(HP + "inMargin")
+        return (int(m.get("top", 0)) + int(m.get("bottom", 0))) if m is not None else 282
+
+    def _cell_need(self, tc, tbl=None) -> int:
+        """셀 내용에 필요한 높이 추정."""
+        cur = 0
+        for p in tc.find(HP + "subList").findall(HP + "p"):
+            inner = next(p.iter(HP + "tbl"), None)
+            if inner is not None:
+                cur += int(inner.find(HP + "sz").get("height")) + 300
+                continue
+            la = p.find(HP + "linesegarray")
+            segs = la.findall(HP + "lineseg") if la is not None else []
+            step = (int(segs[0].get("vertsize")) + int(segs[0].get("spacing"))) if segs else 1600
+            cur += self._line_count(p) * step
+        return cur + self._cell_margin(tc, tbl) + 150
+
+    def box_height(self, key: str, anchor, tbl, solo=False) -> int:
+        """그림 상자 높이: 생태자연도 = 한 쪽, 위치도 = 한 쪽(캡션 없음), 그 외 = 한 쪽에 2개.
+        양식의 실제 제목·캡션 높이를 빼서 계산한다."""
+        text, nth = anchor
+        head_h = self._kid_height(self.kids[self.find(text)]) if nth == 0 else 0
+        cap_h = 0
+        for r, c, tc in self.cells(tbl):
+            if r >= 1:
+                cap_h = max(cap_h, max(int(tc.find(HP + "cellSz").get("height")), self._cell_need(tc, tbl)))
+        F = layout.FUDGE
+        if key in ("eco", "loc"):
+            return layout.BODY_H - head_h - cap_h - F
+        if solo:          # 쪽에 혼자 있는 도면(경사도+면적표 등): 지도를 자르지 않고 그린 비율 그대로
+            return min(layout.HALF_H, layout.BODY_H - head_h - cap_h - F)
+        return (layout.BODY_H - 2 * F) // 2 - layout.HEAD - cap_h
+
+    def prune_empty_before(self, text: str):
+        """제목 문단 앞의 빈 문단 제거 (도면 사이·쪽 끝 빈 줄이 넘쳐 빈 쪽이 생기는 것 방지)."""
+        try:
+            i = self.find(text)
+        except KeyError:
+            return
+        j = i - 1
+        while j > 0:
+            k = self.kids[j]
+            if txt(k).strip() or any(e.tag in (HP + "tbl", HP + "pic", HP + "ctrl", HP + "secPr")
+                                     for e in k.iter()):
+                break
+            self.root.remove(k)
+            j -= 1
+        self.kids = list(self.root)
 
     def pic_para(self, anchor):
         tbl, _ = self.tbl_after(*anchor)
@@ -557,11 +638,157 @@ class HwpxReport:
                   for tr in tbl.findall(HP + "tr"))
         tbl.find(HP + "sz").set("height", str(tot))
 
+    # ------------------------------------------------------------ 한 쪽 맞춤 (표지·1쪽·연결 표)
+    def _kid_height(self, k) -> int:
+        t = next(k.iter(HP + "tbl"), None)
+        if t is not None and t.find(HP + "pos") is not None and t.find(HP + "pos").get("treatAsChar") == "1":
+            return int(t.find(HP + "sz").get("height")) + 600
+        la = k.find(HP + "linesegarray")
+        if la is None:
+            return 1600
+        return sum(int(s.get("vertsize")) + int(s.get("spacing")) for s in la.findall(HP + "lineseg")) + 300
+
+    @staticmethod
+    def _is_blank(k) -> bool:
+        return not txt(k).strip() and not any(
+            e.tag in (HP + "tbl", HP + "pic", HP + "ctrl", HP + "secPr") for e in k.iter())
+
+    @staticmethod
+    def _drop_linesegs(kids):
+        """본문 문단의 줄 위치 정보를 지워 한글이 다시 배치하게 한다."""
+        for k in kids:
+            for la in k.findall(HP + "linesegarray"):
+                k.remove(la)
+
+    def _kid_index(self, kids, tbl):
+        k = next((a for a in tbl.iterancestors() if a.getparent() is self.root), None)
+        return None if k is None else kids.index(k)
+
+    @staticmethod
+    def _page_bounds(kids, idx):
+        """idx 문단이 속한 쪽 묶음의 [시작, 끝) — pageBreak 문단에서 끊는다."""
+        a = idx
+        while a > 0 and kids[a].get("pageBreak") != "1":
+            a -= 1
+        b = idx + 1
+        while b < len(kids) and kids[b].get("pageBreak") != "1":
+            b += 1
+        return a, b
+
+    def fit_cover(self, fx):
+        """표지는 항상 한 쪽: 제목이 늘어난 만큼 빈 줄을 지워 로고가 넘어가지 않게 한다."""
+        if not self.cover_base:
+            return
+        tbl, base_h, base_need = self.cover_base
+        kids = list(self.root)
+        end = next((i for i in range(1, len(kids)) if kids[i].get("pageBreak") == "1"), len(kids))
+        cover = kids[:end]
+        last = cover[-1].findall(f"{HP}linesegarray/{HP}lineseg")
+        if not last:
+            return
+        bottom = int(last[-1].get("vertpos")) + int(last[-1].get("vertsize"))      # 양식의 표지 맨 아래
+        now_h = int(tbl.find(HP + "sz").get("height"))                          # 줄 배치 보정 뒤 높이
+        growth = max(sum(fx.natural_rows(tbl)) - base_need, now_h - base_h, 0)
+        cells = tbl.findall(f"{HP}tr/{HP}tc")
+        if len(cells) == 1:
+            cells[0].find(HP + "cellSz").set("height", str(base_h + growth))
+            tbl.find(HP + "sz").set("height", str(base_h + growth))
+        excess = bottom + growth - (layout.BODY_H - layout.SAFE)
+        ti = self._kid_index(kids, tbl)
+        di = next((i for i in range(ti + 1, end) if txt(kids[i]).strip()), end)    # 작성년월 문단
+        blanks = [i for i in range(end) if self._is_blank(kids[i])]
+        # 지우는 순서: 작성년월 아래 → 제목과 작성년월 사이 → 제목 위 (각각 아래쪽부터)
+        order = sorted(blanks, key=lambda i: (0 if i > di else 1 if i > ti else 2, -i))
+        removed = 0
+        for i in order:
+            if excess <= 0:
+                break
+            h = fx.kid_height(kids[i])
+            self.root.remove(kids[i])
+            excess -= h
+            removed += 1
+        self._drop_linesegs([k for k in cover if k.getparent() is not None])
+        if removed:
+            self.fit_log.append(f"표지: 빈 줄 {removed}개 삭제")
+        if excess > 0:
+            self.warnings.append("표지가 한 쪽을 넘을 수 있음 — 대상지 주소(제목)를 줄여 주세요")
+
+    def fit_summary(self, fx):
+        """1쪽(개요·종합분석·입지검토 종합): 표 안 줄간격을 120%까지 낮춰 한 쪽에 넣는다."""
+        if not self.summary_tables:
+            return
+        kids = list(self.root)
+        idx = [self._kid_index(kids, t) for t in self.summary_tables]
+        first = self._page_bounds(kids, min(idx))[0]
+        last = max(idx)
+        group = kids[first:last + 1]
+        tables = [t for k in group for t in k.findall(f"{HP}run/{HP}tbl")][1:]     # 첫 표 = '개요' 머리 띠
+        breaks = [k for k in group[1:] if k.get("pageBreak") == "1"]
+        for k in breaks:                          # 양식이 나눠 둔 경우(골프장)도 먼저 한 쪽에 모아 본다
+            k.set("pageBreak", "0")
+        cap = fx.fit_group(group, tables, SPACING_STEPS)
+        if cap is None:                           # 표 사이 빈 줄까지 지우고 다시
+            blanks = [k for k in group if self._is_blank(k)]
+            cap = fx.fit_group([k for k in group if k not in blanks], tables, SPACING_STEPS)
+            if cap is not None:
+                for k in blanks:
+                    self.root.remove(k)
+        if cap is not None:
+            self._drop_linesegs([k for k in group if k.getparent() is not None])
+            self.fit_log.append(f"1쪽: 한 쪽에 맞춤 (줄간격 {cap[0] or '양식 그대로'})")
+            return
+        for k in breaks:
+            k.set("pageBreak", "1")
+        if not breaks:
+            self.warnings.append("1쪽(개요·종합분석·입지검토 종합)이 줄간격 120%에서도 한 쪽을 넘음 — 문구를 줄여 주세요")
+            return
+        self.fit_log.append("1쪽: 양식대로 두 쪽으로 나눔 (한 쪽에는 들어가지 않음)")
+        self.fit_targets = tables + self.fit_targets
+
+    def fit_tables(self, fx):
+        """연결 표: 줄간격 120% → 장평 85%까지 낮춰 제목과 같은 쪽에 넣는다."""
+        done: list = []
+        for tbl in self.fit_targets:
+            if any(tbl is t for t in done):
+                continue
+            kids = list(self.root)
+            idx = self._kid_index(kids, tbl)
+            if idx is None:
+                continue
+            first = self._page_bounds(kids, idx)[0]
+            name = txt(kids[max(idx - 1, 0)]).strip()[:24] or txt(tbl)[:16]
+            steps = SPACING_STEPS + RATIO_STEPS
+            cap = fx.fit_group(kids[first:idx + 1], [tbl], steps)
+            if cap is None:
+                # 같은 쪽 앞에 다른 표가 있으면 제목부터 새 쪽에서 다시 맞춘다
+                if any(kids[i].find(f"{HP}run/{HP}tbl") is not None for i in range(first, idx)):
+                    j = idx
+                    while j - 1 > first and kids[j - 1].find(f"{HP}run/{HP}tbl") is None and j > idx - 2:
+                        j -= 1
+                    kids[j].set("pageBreak", "1")
+                    first = j
+                    cap = fx.fit_group(kids[first:idx + 1], [tbl], steps)
+            done.append(tbl)
+            if cap is None:                       # 줄여도 한 쪽보다 큼: 글 모양은 그대로, 행 단위로 이어지게
+                fx.apply(tbl, (None, None), fx.natural_rows(tbl))
+                self.make_splittable(tbl)
+                self.fit_log.append(f"'{name}' 표: 한 쪽보다 길어 다음 쪽으로 이어짐")
+            elif cap != (None, None):
+                self.fit_log.append(f"'{name}' 표: 줄간격 {cap[0]}%" + (f", 장평 {cap[1]}%" if cap[1] else ""))
+            self._drop_linesegs([kids[idx]])
+
+    def fit_pages(self):
+        fx = Fitter(self)
+        self.fit_cover(fx)
+        self.fit_summary(fx)
+        self.fit_tables(fx)
+
     # ------------------------------------------------------------ 저장
     def save(self, out: str | Path, preview_text: str = "", tokens: set | None = None, exclude: str = "") -> dict:
         for p in self.modified:
             self.colorize(p)
         self._relayout()
+        self.fit_pages()
         xml = etree.tostring(self.root, xml_declaration=True, encoding="UTF-8", standalone=True).decode("utf8")
         body = txt(self.root)
         residual = sorted(w for w in (tokens or set()) if w in body and w not in exclude)
@@ -600,7 +827,8 @@ class HwpxReport:
             for k, p in self.new_images.items():
                 zo.write(p, f"BinData/{k}.jpg")
         os.replace(tmp, out)
-        return {"path": str(out), "size": out.stat().st_size, "residual": residual, "warnings": self.warnings}
+        return {"path": str(out), "size": out.stat().st_size, "residual": residual, "warnings": self.warnings,
+                "layout": self.fit_log}
 
 
 # ====================================================================== 내용 적용
@@ -617,11 +845,13 @@ def build(template, content: dict, images: dict, out, project_type: str = "golf"
     # 표지 (첫 줄 = 대상지, 둘째 줄 '환경입지검토서'는 양식 그대로)
     t = d.title_table()
     ps = d.cell(t, 0, 0).findall(".//" + HP + "p")
+    d.cover_base = (t, int(t.find(HP + "sz").get("height")), sum(Fitter(d).natural_rows(t)))
     d.set_p_text(ps[0], c["title"][0])
     di = next(i for i, k in enumerate(d.kids) if re.fullmatch(r"\s*\d{4}\.\s*\d{1,2}\s*", txt(k)))
     d.set_p_text(d.kids[di], c["date"])
     # 개요 (양식에 있는 행만)
     t = d.tbl_containing("위 치")
+    d.summary_tables.append(t)
     ov = c["overview"]
     d.set_by_label(t, "위 치", "  " + ov.get("위치", ""))
     if ov.get("규모"):
@@ -641,14 +871,13 @@ def build(template, content: dict, images: dict, out, project_type: str = "golf"
         last = max(cc for rr, cc, _ in d.cells(t) if rr == r)
         d.set_cell(t, r, 1, row["ox"])
         d.set_cell(t, r, last, row["text"])
+    d.summary_tables.append(t)
     # 종합분석: 골프장 = 단일 열 박스 / 일반사업·육상태양광 = '검토사항 | 검토결과' 표
     if prof["summary"] == "box":
         t, _ = d.tbl_after("summary_box")
         d.set_box(t, c["summary_box"])
-        if sum(1 + len(b.get("body") or []) for b in c["summary_box"]) > 7:   # 박스가 길면 종합표를 다음 쪽으로
-            d.set_page_break("summary_table")
+        d.summary_tables.append(t)
     else:
-        d.set_page_break("summary_table")          # '∎ 입지검토 종합' 제목과 표를 같은 쪽에서 시작
         t = d.tbl_containing("검토결과")
         rv = c.get("review") or {}
         for r, cc, tc in d.cells(t):
@@ -656,27 +885,29 @@ def build(template, content: dict, images: dict, out, project_type: str = "golf"
                 continue
             key = next((k for kw, k in REVIEW_KEYS if kw in txt(tc)), None)
             d.set_cell(t, r, 1, rv.get(key) or [" ․ -"])
+        d.summary_tables.append(t)
     # 중점검토 ①②③ (양식에 있는 항목만)
     for key in ("check1", "check2", "check3"):
         t, _ = d.tbl_after(key)
         for item in c[key]:
             d.set_by_label(t, item["label"], item["value"], warn=project_type == "golf")
-        if project_type != "golf":
-            d.make_splittable(t)                   # 문구가 길어져도 제목만 남지 않게
+        d.fit_targets.append(t)
     # 사업 유형 전용 표
     if project_type == "golf":
         t, _ = d.tbl_after("golf1")
         for r, slots in c["golf1"].items():
             d.set_slots(t, int(r), 1, slots)
+        d.fit_targets.append(t)
         t, _ = d.tbl_after("golf2")
         for r, slots in c["golf2"].items():
             d.set_slots(t, int(r), 1, slots)
+        d.fit_targets.append(t)
     if project_type == "solar":
         for key in ("solar_avoid", "solar_careful"):
             t, _ = d.tbl_after(key)
             for item in c[key]:
                 d.set_by_label(t, item["label"], item["value"])
-            d.make_splittable(t)
+            d.fit_targets.append(t)
     # 캡션
     for key, cap in c["captions"].items():
         if key not in prof["maps"]:
@@ -692,14 +923,20 @@ def build(template, content: dict, images: dict, out, project_type: str = "golf"
     donor_anchor = next(iter(prof["maps"].values()))
     donor = d.pic_para(donor_anchor)
     donor = copy.deepcopy(donor) if donor is not None else None
-    for key, anchor in prof["maps"].items():
+    keys, starts = list(prof["maps"]), prof.get("page_start", set())
+    for i, (key, anchor) in enumerate(prof["maps"].items()):
         jpg = images.get(key)
+        solo = key in starts and (i + 1 == len(keys) or keys[i + 1] in starts)
         if jpg and os.path.exists(jpg):
-            d.set_image(key, jpg, donor, anchor=anchor)
+            d.set_image(key, jpg, donor, anchor=anchor, solo=solo)
         else:
             d.warnings.append(f"지도 없음: {key}")
-    if prof.get("page_break"):
-        d.set_page_break(prof["page_break"])
+    # 도면 쪽 배치: page_start 도면은 새 쪽, 나머지는 앞 도면과 같은 쪽 (한 쪽 2개)
+    for key, (anchor, n) in prof["maps"].items():
+        if n == 0:
+            d.set_page_break(anchor, key in starts)
+            # 제목 앞 빈 문단 제거: 제목과 그림이 갈라지거나, 빈 줄만 넘어가 빈 쪽이 생기는 것 방지
+            d.prune_empty_before(anchor)
     prv = c["title"][0] + "\n환경입지검토서\n" + c["date"] + "\n"
     import json as _json
     return d.save(out, prv, tokens, exclude=_json.dumps(c, ensure_ascii=False))

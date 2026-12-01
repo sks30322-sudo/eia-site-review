@@ -85,28 +85,107 @@ def is_nas_root(p: str) -> bool:
     return _exists(p) and sum(_exists(os.path.join(p, m), 2.0) for m in NAS_MARKERS) >= 2
 
 
+DRIVE_REMOTE, DRIVE_FIXED, DRIVE_REMOVABLE = 4, 3, 2
+SEARCH_DEPTH = 2                # 드라이브 최상위에서 몇 단계 아래까지 찾을지
+SEARCH_SECONDS = 20.0           # 하위 폴더 탐색 시간 제한
+SKIP_DIRS = {"windows", "program files", "program files (x86)", "programdata", "$recycle.bin",
+             "system volume information", "appdata", "node_modules"}
+
+
+def _drive_type(d: str) -> int:
+    try:
+        import ctypes
+        return ctypes.windll.kernel32.GetDriveTypeW(d)
+    except Exception:
+        return 0
+
+
 def _drives() -> list[str]:
     """연결된 드라이브 목록 (네트워크 → 로컬 → 이동식 순)."""
     try:
         import ctypes
-        k = ctypes.windll.kernel32
-        mask = k.GetLogicalDrives()
+        mask = ctypes.windll.kernel32.GetLogicalDrives()
         ds = [f"{chr(65 + i)}:\\" for i in range(26) if mask >> i & 1]
-        order = {4: 0, 3: 1, 2: 2}                 # DRIVE_REMOTE, FIXED, REMOVABLE
-        ds = [d for d in ds if k.GetDriveTypeW(d) in order]
-        return sorted(ds, key=lambda d: order[k.GetDriveTypeW(d)])
+        order = {DRIVE_REMOTE: 0, DRIVE_FIXED: 1, DRIVE_REMOVABLE: 2}
+        ds = [d for d in ds if _drive_type(d) in order]
+        return sorted(ds, key=lambda d: order[_drive_type(d)])
     except Exception:
         return []
 
 
+def _subdirs(path: str) -> list[str]:
+    try:
+        with os.scandir(path) as it:
+            return sorted(e.path for e in it if e.is_dir(follow_symlinks=False)
+                          and not e.name.startswith((".", "$", "#", "@")) and e.name.lower() not in SKIP_DIRS)
+    except OSError:
+        return []
+
+
+def _search_below(bases: list[str], name: str, accept, depth: int = SEARCH_DEPTH,
+                  seconds: float = SEARCH_SECONDS) -> str | None:
+    """bases 아래 1~depth단계 폴더 안에서 name 폴더를 찾는다 (얕은 곳부터, 시간 제한)."""
+    import threading
+    import time
+    box: list = []
+    deadline = time.monotonic() + seconds
+
+    def run():
+        level = list(bases)
+        for _ in range(depth):
+            nxt = []
+            for parent in level:
+                for sub in _subdirs(parent):
+                    if time.monotonic() > deadline:
+                        return
+                    p = os.path.join(sub, name)
+                    if os.path.isdir(p) and accept(p):
+                        box.append(p)
+                        return
+                    nxt.append(sub)
+            level = nxt
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(seconds + 3)
+    return os.path.normpath(box[0]) if box else None
+
+
 def detect_nas(candidates: list[str] | None = None) -> str | None:
-    """'00_Shared GIS Data' 폴더(표식 폴더 2개 이상 포함)를 찾아 경로 반환."""
+    """'00_Shared GIS Data' 폴더(표식 폴더 2개 이상 포함)를 찾아 경로 반환.
+    드라이브 최상위를 먼저 보고, 없으면 네트워크 드라이브의 1~2단계 아래까지 찾는다."""
     roots_ = candidates if candidates is not None else _drives()
     for d in roots_:
         for p in (os.path.join(d, NAS_FOLDER), d):
             if is_nas_root(p):
                 return os.path.normpath(p)
-    return None
+    deep = [d for d in roots_ if _exists(d) and (candidates is not None or _drive_type(d) == DRIVE_REMOTE)]
+    return _search_below(deep, NAS_FOLDER, is_nas_root)
+
+
+# ------------------------------------------------------------------ 양식 폴더 자동 탐색
+TEMPLATE_FOLDER = "00_자동화 보고서 양식"          # GIS 폴더 바깥에 있어 따로 찾는다
+_template_root_cache: dict = {}
+
+
+def reset_search():
+    """'다시 점검'·설정 저장 때 양식 폴더를 다시 찾는다."""
+    _template_root_cache.clear()
+
+
+def find_template_root(nas_root: str, candidates: list[str] | None = None) -> str | None:
+    """양식 폴더 위치: GIS 폴더의 옆·안 → 드라이브 최상위 → 네트워크 드라이브 1~2단계 아래."""
+    key = (nas_root, tuple(candidates) if candidates is not None else None)
+    if key not in _template_root_cache:
+        roots_ = candidates if candidates is not None else _drives()
+        near = [os.path.join(os.path.dirname(os.path.normpath(nas_root)), TEMPLATE_FOLDER),
+                os.path.join(nas_root, TEMPLATE_FOLDER)]
+        found = next((p for p in near + [os.path.join(d, TEMPLATE_FOLDER) for d in roots_] if _exists(p)), None)
+        if not found:
+            deep = [d for d in roots_ if _exists(d) and (candidates is not None or _drive_type(d) == DRIVE_REMOTE)]
+            found = _search_below(deep, TEMPLATE_FOLDER, lambda p: True)
+        _template_root_cache[key] = os.path.normpath(found) if found else None
+    return _template_root_cache[key]
 
 
 def save_settings(new: dict):
@@ -117,6 +196,7 @@ def save_settings(new: dict):
     SETTINGS_PATH.write_text(json.dumps(s, ensure_ascii=False, indent=1), encoding="utf-8")
     _settings_cache = s
     api_endpoint_key.cache_clear()
+    reset_search()
 
 
 def _expand(v: str) -> str:
@@ -151,6 +231,19 @@ def gis_glob(pattern: str) -> list[str]:
     return out
 
 
+def gis_files(patterns: list[str]) -> list[str]:
+    """첫 번째로 파일이 있는 루트에서 패턴에 맞는 파일 전부 (폴더가 다르면 같은 이름도 모두 포함)."""
+    for root in roots():
+        found = sorted({f for p in patterns for f in _glob.glob(os.path.join(_glob.escape(str(root)), p))})
+        if found:
+            return found
+    return []
+
+
+def lake_files() -> list[str]:
+    return gis_files(layer("lake")["globs"])
+
+
 TYPE_LABELS = {"general": "일반사업", "golf": "골프장", "solar": "육상태양광"}
 
 
@@ -161,7 +254,18 @@ def template_key(ptype: str = "golf") -> str:
 def template_path(ptype: str = "golf") -> Path:
     """사업 유형별 양식 (골프장: 검토서 양식, 일반사업·육상태양광: NAS 작성예시)."""
     k = template_key(ptype)
-    return Path(os.path.normpath(_expand(settings().get(k) or DEFAULTS[k])))     # '{nas_root}\..\' 정리
+    value = settings().get(k) or DEFAULTS[k]
+    p = Path(os.path.normpath(_expand(value)))     # '{nas_root}\..\' 정리
+    if _exists(str(p.parent)) and p.exists():
+        return p
+    parts = p.parts
+    if TEMPLATE_FOLDER in parts:                   # 연결 방식이 달라 위치가 다르면 양식 폴더를 따로 찾는다
+        root = find_template_root(settings()["nas_root"])
+        if root:
+            alt = Path(root, *parts[parts.index(TEMPLATE_FOLDER) + 1:])
+            if alt.exists():
+                return alt
+    return p
 
 
 def input_dir() -> Path | None:
@@ -256,6 +360,14 @@ def diagnostics() -> list[tuple[str, bool, str]]:
                      ("소하천", layer("small_river")["path"])):
         p = gis_path(rel)
         out.append((key, p.exists(), str(p)))
+    lakes = lake_files()
+    out.append(("저수지·호소(수치지형도)", True,              # 없어도 동작: 해당 항목만 '확인 필요'
+                f"N3A_E0052114 {len(lakes)}개" if lakes else
+                "N3A_E0052114(호수/저수지) shp 없음 → 저수지 항목은 '확인 필요'. NAS 하천관련\\하천수계도 아래에 넣으세요"))
+    spec = gis_files(layer("lake").get("spec_globs") or [])
+    out.append(("저수지 유효저수량(CSV)", True,
+                os.path.basename(sorted(spec)[-1]) if spec else
+                "시설제원 CSV 없음 → 유효저수량은 '확인 필요'. NAS 하천관련\\저수지 폴더에 넣으세요"))
     o = output_dir()
     out.append(("입지검토서 저장 위치", True, str(o)))
     return out

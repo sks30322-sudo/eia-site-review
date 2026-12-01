@@ -24,6 +24,151 @@ def josa(word: str, pair=("이", "가")) -> str:
     return word + pair[0]
 
 
+# 저수지·호소는 전용 자료가 없어 거리·해당 여부를 판정하지 않는다
+RES_VALUE = "확인 필요 (저수지·호소 자료 미확보)"
+RES_LINE = "저수지·호소 이격거리·유효저수량 확인 필요 (자료 미확보)"
+RUNOFF_NEAR = "검토 필요 (하천 300m 이내)"
+
+
+def drop_reservoir_claims(analysis: dict, content: dict | None) -> bool:
+    """이전 버전 프로젝트 보정: 하천 수면 자료를 저수지로 보고 만든 값·문구만 '확인 필요'로 바꾼다.
+    직접 고친 다른 문구는 그대로 둔다. 바꿨으면 True."""
+    wat = (analysis or {}).get("water")
+    if not isinstance(wat, dict) or wat.get("error") or "reservoir_status" in wat:
+        return False
+    wat["reservoir"], wat["reservoir_status"] = None, "자료 미확보"
+    wat["reservoir_corrected"] = True
+    wat["map_stale"] = True                       # 옛 범례('저수지·호소') 수계도는 다시 그려야 함
+    if not content:
+        return True
+    near = any(x and x.get("dist_m", 9e9) <= 300 for x in (wat.get("national"), wat.get("local")))
+
+    def old(v):
+        return isinstance(v, str) and ("저수지·호소" in v or "반경 내 저수지 없음" in v or "∘ 저수지 약" in v)
+
+    def fix_lines(lines, new):
+        out = []
+        for ln in lines:
+            ln = new if old(ln) else ln
+            if ln != new or new not in out:
+                out.append(ln)
+        return out
+
+    for item in content.get("check3") or []:
+        if old(item.get("value")):
+            item["value"] = RES_VALUE
+    cells = (content.get("golf1") or {}).get("6")
+    if cells and len(cells) > 1 and (old(cells[1]) or cells[1].strip() == "∘ 해당없음"):
+        cells[1] = "∘ " + RES_VALUE               # 둘째 칸 = 저수지 300m 기준
+    for blk in content.get("summary_box") or []:
+        if blk.get("body"):
+            blk["body"] = fix_lines(blk["body"], "․ " + RES_LINE)
+    review = content.get("review") or {}
+    key = "water" if "water" in review else "etc"
+    for k in list(review):
+        review[k] = fix_lines(review[k], " ․ " + RES_LINE)
+    if key in review and not any(RES_LINE in ln for ln in review[key]):
+        kept = [ln for ln in review[key] if ln.strip() not in ("․ 해당없음", "․ -")]
+        review[key] = kept + [" ․ " + RES_LINE]
+    for item in content.get("solar_careful") or []:
+        v = item.get("value", "")
+        if item.get("label") == "토사유출로 인한 수질" and v in ("해당없음", "검토 필요 (하천·저수지 300m 이내)"):
+            item["value"] = RUNOFF_NEAR if near else RES_VALUE
+    return True
+
+
+def lake_dist(m) -> str:
+    """저수지·호소 이격거리는 km 근삿값으로 표기 ('약 0.7km 이격')."""
+    if m == 0:
+        return "대상지 내 위치"
+    return f"약 {m / 1000:.1f}km 이격" if m >= 100 else f"약 {max(m, 10) / 1000:.2f}km 이격"
+
+
+def lake_judge(res):
+    """(최근접 저수지 설명, 기준거리 t(m)별 상태 함수). 상태: unknown / near / unnamed / clear."""
+    if not res:
+        return "", lambda t: "unknown"
+    if res.get("dist_m") is None:
+        text = f"반경 {res.get('radius_m', 5000) / 1000:.0f}km 내 이름 있는 저수지·호소 없음"
+    else:
+        text = f"최근접 저수지·호소 {res.get('name') or ''} {lake_dist(res['dist_m'])}".replace("  ", " ")
+        if res.get("eff_1000m3"):
+            text += f", 유효저수량 {eff_text(res['eff_1000m3'])}"
+
+    def state(t):
+        if res.get("dist_m") is not None and res["dist_m"] <= t:
+            return "near"
+        un = res.get("unnamed_near")
+        return "unnamed" if un and un["dist_m"] <= t else "clear"
+    return text, state
+
+
+def _unnamed_text(res) -> str:
+    un = res["unnamed_near"]
+    return f"이름 없는 수면 {un['area_m2']:,}㎡ {lake_dist(un['dist_m'])}"
+
+
+def lake_value(res, text, state) -> str:
+    """해당 여부 칸 문구."""
+    if state == "unknown":
+        return RES_VALUE
+    if state == "near":
+        return f"검토 필요 ({text}{_need_eff(res)})"
+    if state == "unnamed":
+        return f"확인 필요 ({_unnamed_text(res)}, 저수지 해당 여부)"
+    return f"해당없음 ({text})"
+
+
+def lake_line(res, text, state) -> str:
+    """검토결과 본문 한 줄."""
+    if state == "unknown":
+        return RES_LINE
+    if state == "near":
+        return text if res.get("eff_1000m3") else f"{text} (유효저수량 확인 필요)"
+    return f"{_unnamed_text(res)} (저수지 해당 여부 확인 필요)"
+
+
+MIN_STORAGE = 300          # 천㎥ = 유효저수량 30만㎥ (상수원·수질 항목, 골프장 중점평가 항목의 기준)
+
+
+def eff_text(v1000) -> str:
+    """천㎥ → '약 9.0만㎥'."""
+    return f"약 {v1000 / 10:,.1f}만㎥"
+
+
+def _need_eff(res) -> str:
+    return "" if res.get("eff_1000m3") else ", 유효저수량 확인 필요"
+
+
+def storage_value(res, text, state, t) -> str:
+    """유효저수량 30만㎥ 이상 저수지가 기준인 칸: 기준거리 t(m) 안 저수지의 저수량까지 본다."""
+    if state != "near":
+        return lake_value(res, text, state)
+    inside = [x for x in res.get("near") or [] if x["dist_m"] <= t]
+    if not inside:
+        return lake_value(res, text, state)
+    big = [x for x in inside if (x.get("eff_1000m3") or 0) >= MIN_STORAGE]
+    if big:
+        x = big[0]
+        return f"검토 필요 ({x['name']} {lake_dist(x['dist_m'])}, 유효저수량 {eff_text(x['eff_1000m3'])})"
+    if any(not x.get("eff_1000m3") for x in inside):
+        return f"검토 필요 ({text.split(', 유효저수량')[0]}, 유효저수량 확인 필요)"
+    un = res.get("unnamed_near")
+    if un and un["dist_m"] <= t:
+        return lake_value(res, text, "unnamed")
+    listed = ", ".join(f"{x['name']} {lake_dist(x['dist_m'])}·유효저수량 {eff_text(x['eff_1000m3'])}" for x in inside)
+    return f"해당없음 ({listed} — 30만㎥ 미만)"
+
+
+def runoff_value(river_near: bool, res, text, state) -> str:
+    """육상태양광 '토사유출로 인한 수질' (하천·저수지 300m)."""
+    if state == "near" or (river_near and state != "unknown"):
+        return "검토 필요 (하천·저수지 300m 이내)"
+    if river_near:
+        return RUNOFF_NEAR
+    return "해당없음" if state == "clear" else lake_value(res, text, state)
+
+
 def km(m) -> str:
     if m is None:
         return "-"
@@ -171,7 +316,9 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
     rivers = [x for x in (wat.get("national"), wat.get("local")) if x]
     river_near = min(rivers, key=lambda x: x["dist_m"], default=None)
     small = wat.get("small")
-    res = wat.get("reservoir")
+    # 저수지·호소는 수치지형도(N3A_E0052114)로 구한 값만 사용한다
+    res = wat.get("reservoir") if wat.get("reservoir_status") == "수치지형도" else None
+    lake, lake_state = lake_judge(res)
 
     # ---------------------------------------------------- 종합분석 박스
     box = [{"head": P["box_nature_head"],
@@ -193,10 +340,10 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
                     "body": [f"․ {v['title']}({v.get('name') or '-'}) {'저촉' if v.get('inside') else sep(v['dist_m'])}"
                              for v in hits] + ["  - 관계기관 협의 및 보전방안 검토 필요"]})
     wnear = [x for x in rivers if x["dist_m"] <= 300]
-    if wnear or (res and res["dist_m"] <= 300):
+    if wnear or lake_state(300) in ("near", "unnamed"):
         body = [f"․ {x['name']}({x['cat']}) {sep(x['dist_m'])}" for x in wnear]
-        if res and res["dist_m"] <= 300:
-            body.append(f"․ 저수지·호소 {sep(res['dist_m'])} (유효저수량 확인 필요)")
+        if lake_state(300) != "clear":
+            body.append("․ " + lake_line(res, lake, lake_state(300)))
         box.append({"head": "○ 하천·호소 수변지역(300m 이내) 여부", "body": body + ["  - 유출수 처리대책 등 수질보전방안 수립 필요"]})
     ws_10 = ws and ws.get("dist_m") is not None and ws["dist_m"] <= 10000
     if ws_10 or special_in or (intake_m is not None and intake_m <= 15000):
@@ -313,7 +460,6 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
         in_txt = f"검토 필요 ({intake_name} 직선거리 {km(intake_m)}, 유하거리 확인 필요)"
     else:
         in_txt = f"해당없음 ({intake_name} {sep(intake_m)})"
-    res_txt = (f"저수지·호소 {sep(res['dist_m'])}, 유효저수량 확인 필요" if res else "반경 내 저수지 없음")
     riv_txt = (f"해당없음 (최근접 {river_near['name']}({river_near['cat']}) {sep(river_near['dist_m'])})"
                if river_near and river_near["dist_m"] > 100 else
                (f"해당 ({river_near['name']} {km(river_near['dist_m'])})" if river_near else "해당없음"))
@@ -323,8 +469,7 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
         {"label": "지정·공고되지 아니한 경우", "value": in_txt},
         {"label": "지하수법", "value": "추후 검토 필요"},
         {"label": "공장 또는 산업단지의 경우", "value": "해당없음"},
-        {"label": "공장 또는 산업단지 이외의 시설인 경우",
-         "value": ("검토 필요 (" + res_txt + ")") if res and res["dist_m"] <= 200 else f"해당없음 ({res_txt})"},
+        {"label": "공장 또는 산업단지 이외의 시설인 경우", "value": storage_value(res, lake, lake_state(200), 200)},
         {"label": "하천법에 의한 국가하천", "value": riv_txt},
     ]
 
@@ -336,8 +481,7 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
               f"∘ 1등급 {pct(e1)}, 제척 또는 원형보전 검토 필요" if e1 > 0 else "∘ 해당없음",
               "∘ 현지조사 후 확인될 시 저감방안 강구 필요"],
         "6": ["∘ 추후 검토 필요" if wnear else "∘ 해당없음",
-              (("∘ 대상지 내 저수지·호소 포함" if res["dist_m"] == 0 else f"∘ 저수지 {km(res['dist_m'])}")
-               + ", 유효저수량 확인 필요") if res and res["dist_m"] <= 300 else "∘ 해당없음",
+              "∘ " + storage_value(res, lake, lake_state(300), 300),
               ("∘ 해당(" + ", ".join(f"{x['name']} {km(x['dist_m'])}" for x in wnear) + ")") if wnear else "∘ 해당없음",
               "∘ 해당" if _near(pro.get("riparian"), 300) or (pro.get("riparian") or {}).get("inside") else "∘ 해당없음"],
         "8": [f"∘ {cross[0]['name']} 통과, 산줄기 보전방안 검토 필요" if cross else "∘ 해당없음"],
@@ -418,8 +562,8 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
         water.append(f" ․ 상수원보호구역({ws.get('name')}) 직선거리 {km(ws['dist_m'])}, 유하거리 확인 필요")
     for x in wnear:
         water.append(f" ․ {x['name']}({x['cat']}) {sep(x['dist_m'])}")
-    if res and res["dist_m"] <= 300:
-        water.append(f" ․ 저수지·호소 {sep(res['dist_m'])} (유효저수량 확인 필요)")
+    if lake_state(300) != "clear":
+        water.append(" ․ " + lake_line(res, lake, lake_state(300)))
     etc = []
     old = sum(v for k, v in age.items() if k in ("5영급", "6영급"))
     if old > 0:
@@ -489,7 +633,7 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
              else "해당없음"},
             {"label": "노두 등 특이지형", "value": "추후 현장조사 필요"},
             {"label": "토사유출로 인한 수질",
-             "value": "검토 필요 (하천·저수지 300m 이내)" if (wnear or (res and res["dist_m"] <= 300)) else "해당없음"},
+             "value": runoff_value(bool(wnear), res, lake, lake_state(300))},
             {"label": "수려한 경관", "value": "해당없음"},
             {"label": "랜드마크",
              "value": f"검토 필요 ({her.get('name') or '국가유산'} {km(her['dist_m'])})"

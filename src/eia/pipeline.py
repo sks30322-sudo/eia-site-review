@@ -10,7 +10,11 @@ from .rules import make_content
 
 
 def run_analysis(pj: Project, steps=None, progress=None):
+    flags = {k: v for k, v in ((pj.analysis or {}).get("water") or {}).items()
+             if k in ("map_stale", "reservoir_corrected")}      # 수계 분석을 다시 해도 옛 수계도·안내 표시는 유지
     pj.analysis = analysis.run(pj.geom, steps, progress, prev=pj.analysis, opts=pj.manual)
+    if flags and isinstance(pj.analysis.get("water"), dict):
+        pj.analysis["water"].update(flags)
     if not pj.area_m2:
         pj.area_m2 = round(area_m2(pj.geom))
     return pj.analysis
@@ -20,6 +24,8 @@ def run_maps(pj: Project, keys=None, progress=None):
     ctx = Ctx(pj.geom, pj.analysis, pj.map_dir, pj.manual)
     r = maps.render_all(ctx, pj.map_settings, keys or maps.maps_for(pj.project_type), progress)
     pj.maps.update(r["paths"])
+    if "water" in r["paths"] and isinstance((pj.analysis or {}).get("water"), dict):
+        pj.analysis["water"].pop("map_stale", None)
     return r
 
 
@@ -35,8 +41,23 @@ def make(pj: Project):
 def build_hwpx(pj: Project, out=None):
     if pj.content is None:
         make(pj)
+    notes = []
+    wat = (pj.analysis or {}).get("water") or {}
+    if wat.get("map_stale") and "water" in maps.maps_for(pj.project_type) and pj.maps.get("water"):
+        try:                                      # 옛 범례('저수지·호소')가 든 수계도를 다시 작성
+            err = run_maps(pj, keys=["water"])["errors"].get("water")
+        except Exception as e:
+            err = str(e)
+        if err:
+            notes.append("수계도를 다시 그리지 못함 — 옛 범례의 '저수지·호소'는 하천 수면입니다. ③에서 다시 그려 주세요: "
+                         + config.mask(err))
+        else:
+            wat.pop("map_stale", None)
     needed = {k: pj.maps.get(k) for k in maps.maps_for(pj.project_type)}       # 유형에 필요한 지도만
-    return build(config.template_path(pj.project_type), pj.content, needed, out or pj.hwpx_path, pj.project_type)
+    res = build(config.template_path(pj.project_type), pj.content, needed, out or pj.hwpx_path, pj.project_type)
+    res["warnings"] = notes + res["warnings"]
+    wat.pop("reservoir_corrected", None)          # 보정된 문구로 새 hwpx를 만들었으므로 안내 종료
+    return res
 
 
 def missing_maps(pj: Project) -> list[str]:
