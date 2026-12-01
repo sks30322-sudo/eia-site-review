@@ -37,3 +37,10 @@ def test_pick_output_folder(tmp_path, monkeypatch):
     assert str(new_out) in [c.value for c in at.code]
     assert any("저장된 프로젝트가 없습니다" in i.value for i in at.info) or at.radio[0].value == "새 프로젝트"
     monkeypatch.setattr(config, "_settings_cache", None)
+
+
+def test_picker_start_folder(tmp_path):
+    """시작 폴더가 아직 없으면 가장 가까운 상위 폴더에서 연다."""
+    assert winui.existing_folder(str(tmp_path)) == str(tmp_path)
+    assert winui.existing_folder(str(tmp_path / "없는폴더" / "하위")) == str(tmp_path)
+    assert winui.existing_folder("") is None and winui.existing_folder(None) is None
