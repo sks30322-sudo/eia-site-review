@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import datetime as _dt
 
+from ..analysis import ridge as ridge_mod
 from .phrases import P
 
 PY_PER_M2 = 0.3025
@@ -289,6 +290,7 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
     zoning = info.get("zoning") or "확인 필요"
 
     e1, e2, e3 = eco.get("grade1_pct", 0) or 0, eco.get("grade2_pct", 0) or 0, eco.get("grade3_incl_pct", 0) or 0
+    rid = ridge_mod.normalize(rid)
     cross = rid.get("crossing") or []
     near_r = rid.get("nearest") or {}
     main = bas.get("main")
@@ -578,7 +580,7 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
         if fpro.get("inside"):
             legal_in.append(fpro)
         ridge_near = [e for e in (rid.get("items") or [])
-                      if e["dist_m"] <= (100 if e["cls"] in ("백두대간", "정맥") else 50)]
+                      if e["dist_m"] <= ridge_mod.buffer_m(e["cls"])]
         baek = pro.get("baekdu") or {}
         if baek.get("inside"):
             r1 = f"해당 (백두대간보호지역 {baek.get('name') or ''} 저촉)"

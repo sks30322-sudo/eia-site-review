@@ -77,6 +77,21 @@ class Ctx:
         self.size_m = max(b[2] - b[0], b[3] - b[1])
 
 
+def parse_percent(text) -> float | None:
+    """'설명상자 이동(%)' 입력 → 지도 폭·높이 대비 비율. 빈칸은 None(자동 배치), 잘못된 값은 ValueError."""
+    s = str(text or "").strip().rstrip("%").strip().replace("−", "-")
+    if not s:
+        return None
+    v = float(s)
+    if not -100 <= v <= 100:           # nan·inf 도 여기서 걸러진다
+        raise ValueError(text)
+    return v / 100
+
+
+def format_percent(ratio) -> str:
+    return "" if ratio is None else f"{round(ratio * 100, 4):g}"
+
+
 def default_settings(ctx: Ctx | None = None) -> dict:
     out = {}
     for k, s in SPEC.items():
@@ -130,7 +145,7 @@ def map_loc(ctx: Ctx, st: dict, cv: MapCanvas):
             drawn = True
     if drawn:
         nm = ", ".join(sorted(crossing)) if crossing else "주변 산줄기"
-        leg.append(Line2D([0], [0], color="#ff2fd0", lw=3.5, label=f"백두대간·정맥·지맥 ({nm})"))
+        leg.append(Line2D([0], [0], color="#ff2fd0", lw=3.5, label=f"백두대간·정맥·기맥·지맥 ({nm})"))
     main = (a.get("basin") or {}).get("main")
     if main:
         for h in basin_mod.load_basins(ctx.p5186, 0):
@@ -213,14 +228,14 @@ def map_forest_age(ctx, st, cv):
 def map_ridge(ctx: Ctx, st: dict, cv: MapCanvas):
     from ..analysis import ridge as ridge_mod
     feats, cfg = ridge_mod.load(ctx.p5186, _radius(cv, ctx))
-    colors = {"백두대간": "#c62828", "정맥": "#1565c0", "지맥": "#7b1fa2"}
+    colors = {"백두대간": "#c62828", "정맥": "#1565c0", "기맥": "#00695c", "지맥": "#7b1fa2"}
     r = ctx.analysis.get("ridge") or {}
     cr = r.get("crossing") or []
     seen_lab = {e["name"] for e in cr}     # 통과 산줄기는 콜아웃으로 표기
     present = set()
     for f in feats:
         g = to_web(f.geom)
-        cls = str(f.get(cfg["cls"], "")).strip()
+        cls = ridge_mod.norm_cls(f.get(cfg["cls"]))
         present.add(cls)
         cv.draw(g, color=colors.get(cls, "#7b1fa2"), linewidth=3.2, zorder=8)
         name = ridge_mod.clean(gisio.name_of(f, cfg["name"]))

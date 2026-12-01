@@ -13,7 +13,7 @@ import pandas as pd
 import streamlit as st
 
 from eia import config, parcel, pipeline, updater
-from eia.maps.layers import MAP_TITLES, MAPS
+from eia.maps.layers import MAP_TITLES, MAPS, format_percent, parse_percent
 from eia.project import PROJECT_TYPES, Project
 from eia.rules.engine import lake_dist
 
@@ -460,8 +460,9 @@ with tabs[2]:
                 st.error(f"{MAP_TITLES[k]}: {e}")
             save("지도 작성 완료")
             st.rerun()
-        cB.caption("각 지도의 [도면 수정]에서 범위·이동·콜아웃 위치를 바꾼 뒤 [다시 그리기]를 누르세요. "
-                   "콜아웃 dx/dy는 지도 폭·높이 대비 비율(비우면 자동 배치).")
+        cB.caption("각 지도의 [도면 수정]에서 범위·이동·설명상자 위치를 바꾼 뒤 [다시 그리기]를 누르세요. "
+                   "설명상자 이동(%)은 화살표 끝에서의 거리이며 지도 폭·높이 기준입니다 "
+                   "(좌우: +오른쪽, 상하: +위 · 두 칸을 비우면 자동 배치).")
         from eia.maps import maps_for
         TMAPS = maps_for(P.project_type)
         st.caption(f"{PROJECT_TYPES.get(P.project_type)} 지도 {len(TMAPS)}종: " + ", ".join(MAP_TITLES[k] for k in TMAPS))
@@ -483,13 +484,19 @@ with tabs[2]:
                         stg["shift_y"] = a3.number_input("남북 이동(m)", value=float(stg.get("shift_y", 0)),
                                                          step=50.0, key=f"sy_{key}")
                         b1, b2 = st.columns(2)
-                        dx = b1.text_input("콜아웃 dx", "" if stg.get("callout_dx") is None else str(stg["callout_dx"]),
-                                           key=f"dx_{key}")
-                        dy = b2.text_input("콜아웃 dy", "" if stg.get("callout_dy") is None else str(stg["callout_dy"]),
-                                           key=f"dy_{key}")
-                        stg["callout_dx"] = float(dx) if dx.strip() else None
-                        stg["callout_dy"] = float(dy) if dy.strip() else None
-                        if st.button("다시 그리기", key=f"re_{key}"):
+                        bad = False
+                        for box, label, name, wkey in ((b1, "설명상자 좌우 이동(%)", "callout_dx", f"dx_{key}"),
+                                                       (b2, "설명상자 상하 이동(%)", "callout_dy", f"dy_{key}")):
+                            raw = box.text_input(label, format_percent(stg.get(name)), key=wkey,
+                                                 placeholder="예: 20 또는 -20")
+                            try:
+                                stg[name] = parse_percent(raw)
+                            except ValueError:
+                                bad = True
+                                box.error("-100~100 사이 숫자로 입력하세요.")
+                        if not bad and (stg.get("callout_dx") is None) != (stg.get("callout_dy") is None):
+                            st.caption("좌우·상하를 모두 입력해야 적용됩니다. 한 칸만 있으면 자동 배치합니다.")
+                        if st.button("다시 그리기", key=f"re_{key}", disabled=bad):
                             with st.spinner("작성 중…"):
                                 r = pipeline.run_maps(P, keys=[key])
                             if r["errors"]:
