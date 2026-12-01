@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import mmap
 import os
 import struct
@@ -12,6 +13,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
+import numpy as np
 import shapefile
 import shapely
 from pyproj import CRS, Transformer
@@ -69,10 +71,64 @@ def shp_bounds(path: str):
     return struct.unpack("<4d", h[36:68])
 
 
+INDEX_MIN_BYTES = 500_000_000     # 이보다 큰 shp 는 레코드 범위 색인을 PC에 저장해 두고 쓴다
+
+
+def build_record_bounds(path: str, block: int = 32 * 1024 * 1024):
+    """모든 레코드의 bbox (n×4, 선·면 shp 전용). 빈 도형은 NaN. 파일을 앞에서부터 한 번만 읽는다."""
+    base = path[:-4]
+    with open(base + ".shx", "rb") as f:
+        offs = np.frombuffer(f.read()[100:], dtype=">i4")[0::2].astype(np.int64) * 2
+    out = np.full((len(offs), 4), np.nan)
+    order = np.argsort(offs, kind="stable")
+    so = offs[order]
+    with open(base + ".shp", "rb") as f:
+        i = 0
+        while i < len(so):
+            start = int(so[i])
+            f.seek(start)
+            data = np.frombuffer(f.read(block), dtype=np.uint8)
+            # 레코드 머리 44바이트(번호·길이·종류·bbox)가 블록 안에 온전히 있는 것까지 처리
+            j = int(np.searchsorted(so, start + len(data) - 44, side="right"))
+            if j <= i:          # 파일 끝의 짧은(빈) 레코드
+                break
+            p = so[i:j] - start
+            types = data[p[:, None] + np.arange(8, 12)].view("<i4")[:, 0]
+            vals = data[p[:, None] + np.arange(12, 44)].view("<f8").copy()
+            vals[types == 0] = np.nan
+            out[order[i:j]] = vals
+            i = j
+    return out
+
+
+@lru_cache(maxsize=4)
+def record_bounds(path: str):
+    st = os.stat(path)
+    key = hashlib.sha1(f"{path}|{st.st_size}|{int(st.st_mtime)}".encode("utf-8")).hexdigest()[:20]
+    cache = config.cache_dir("shpidx") / f"{key}.npy"
+    if cache.exists():
+        try:
+            return np.load(cache)
+        except (OSError, ValueError):
+            pass
+    out = build_record_bounds(path)
+    try:
+        tmp = cache.with_suffix(".tmp.npy")
+        np.save(tmp, out)
+        os.replace(tmp, cache)
+    except OSError:
+        pass
+    return out
+
+
 def scan_bbox(path: str, bbox) -> list[int]:
     """shx 오프셋으로 레코드 bbox만 읽어 교차 후보 인덱스 반환."""
     minx, miny, maxx, maxy = bbox
     base = path[:-4]
+    if os.path.getsize(base + ".shp") >= INDEX_MIN_BYTES:
+        bb = record_bounds(path)
+        hit = (bb[:, 2] >= minx) & (bb[:, 0] <= maxx) & (bb[:, 3] >= miny) & (bb[:, 1] <= maxy)
+        return np.flatnonzero(hit).tolist()
     with open(base + ".shx", "rb") as f:
         shx = f.read()
     n = (len(shx) - 100) // 8

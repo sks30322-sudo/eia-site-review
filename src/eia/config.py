@@ -244,6 +244,10 @@ def lake_files() -> list[str]:
     return gis_files(layer("lake")["globs"])
 
 
+def stream_files() -> list[str]:
+    return gis_files(layer("stream_line")["globs"])
+
+
 TYPE_LABELS = {"general": "일반사업", "golf": "골프장", "solar": "육상태양광"}
 
 
@@ -368,6 +372,10 @@ def diagnostics() -> list[tuple[str, bool, str]]:
     out.append(("저수지 유효저수량(CSV)", True,
                 os.path.basename(sorted(spec)[-1]) if spec else
                 "시설제원 CSV 없음 → 유효저수량은 '확인 필요'. NAS 하천관련\\저수지 폴더에 넣으세요"))
+    streams = stream_files()
+    out.append(("하천중심선(유하거리)", True,
+                f"N3L_E0020000 {len(streams)}개" if streams else
+                "N3L_E0020000(하천중심선) shp 없음 → 유하거리는 '확인 필요'. NAS 하천관련\\하천중심선 폴더에 넣으세요"))
     o = output_dir()
     out.append(("입지검토서 저장 위치", True, str(o)))
     return out

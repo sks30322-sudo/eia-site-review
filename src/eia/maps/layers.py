@@ -1,6 +1,8 @@
 """지도 8종 (runmaps1~4 파라미터화). 라벨은 분석 결과(analysis dict)에서 만든다."""
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -75,6 +77,46 @@ class Ctx:
         # 대상지 크기에 맞춰 최소 폭 확보
         b = self.p5186.bounds
         self.size_m = max(b[2] - b[0], b[3] - b[1])
+
+
+def draw_flow_check(parcel4326, flow: dict, out) -> str:
+    """하류 유하경로 확인용 지도 (검토서에는 넣지 않는다)."""
+    from shapely.geometry import LineString, Point, shape
+    to_web = lambda g: gisio.reproject(g, "EPSG:4326", "EPSG:3857")
+    line = to_web(LineString(flow["path"]))
+    site = to_web(parcel4326 if hasattr(parcel4326, "geom_type") else shape(parcel4326))
+    origin = to_web(Point(flow["origin"]))
+    intake = flow.get("intake") or {}
+    marks = [to_web(Point(intake["lonlat"]))] if intake.get("lonlat") and intake.get("relation") != "far" else []
+    x0, y0, x1, y1 = unary_union([line, site, *marks]).bounds
+    lat = flow["origin"][1]
+    k, aspect = math.cos(math.radians(lat)), 1.4
+    width = max(x1 - x0, (y1 - y0) * aspect) * 1.18 * k
+    cv = MapCanvas(((x0 + x1) / 2, (y0 + y1) / 2), max(width, 2000), aspect, "Base", 0.85, lat=lat)
+    cv.draw(line, color="white", linewidth=6, zorder=7)
+    cv.draw(line, color="#d50000", linewidth=3, zorder=8)
+    draw_parcel(cv, site, label=False)
+    cv.ax.plot(origin.x, origin.y, "^", color="#1b5e20", ms=11, zorder=25)
+    total_web = line.length
+    length = flow.get("length_m") or 1
+    river = max(length - flow.get("approach_m", 0), 1)
+    for km_mark in range(5, int(length // 1000) + 1, 5):
+        p = line.interpolate(max(km_mark * 1000 - flow.get("approach_m", 0), 0) / river * total_web)
+        cv.ax.plot(p.x, p.y, "o", color="black", ms=5, zorder=26)
+        cv.ax.text(p.x, p.y, f" {km_mark}km", fontsize=11, fontweight="bold", zorder=27, path_effects=HALO)
+    for n in flow.get("names") or []:
+        mid = ((n["from_m"] + n["to_m"]) / 2 - flow.get("approach_m", 0)) / river
+        p = line.interpolate(min(max(mid, 0), 1) * total_web)
+        cv.ax.text(p.x, p.y, n["name"], fontsize=12, color="#0d1b5e", fontweight="bold", zorder=28,
+                   ha="center", bbox=dict(fc="white", ec="#0d1b5e", alpha=0.85, pad=1.5))
+    legend = [Line2D([0], [0], color="#d50000", lw=3, label="하류 유하경로(자동 산정)"),
+              Line2D([0], [0], marker="^", color="#1b5e20", lw=0, ms=10, label="배수 시작점"),
+              Patch(fc="none", ec="#e60000", lw=2, label="대상지")]
+    for p in marks:
+        cv.ax.plot(p.x, p.y, "s", color="#6a1b9a", ms=11, zorder=29)
+        legend.append(Line2D([0], [0], marker="s", color="#6a1b9a", lw=0, ms=10, label="취수장(입력 위치)"))
+    cv.decorate(legend=legend)
+    return cv.save(str(out))
 
 
 def parse_percent(text) -> float | None:

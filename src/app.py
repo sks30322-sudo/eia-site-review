@@ -55,6 +55,43 @@ SHP_HELP = """
 """
 
 
+def flow_panel(fl):
+    """② 하류 유하거리 결과와 경로 확인 지도."""
+    if not fl or fl.get("error"):
+        return
+    st.subheader("하류 유하거리 (하천중심선)")
+    if fl.get("status") != "산정":
+        st.info(f"확인 필요: {fl.get('status')}")
+        return
+    st.markdown(f"하류 추적 **{fl['length_m'] / 1000:,.1f}km** "
+                f"(시작 구간 직선 {fl['approach_m']:,}m + 하천 {fl['river_m'] / 1000:,.1f}km, "
+                f"끊긴 곳 연결 {fl['joins']['count']}회·합 {fl['joins']['total_m']:,}m)")
+    if fl.get("names"):
+        st.markdown("**경유 하천(누적 유하거리):** " + " → ".join(
+            f"{n['name']} {n['from_m'] / 1000:.1f}~{n['to_m'] / 1000:.1f}km" for n in fl["names"]))
+    if fl.get("zones_error"):
+        st.warning(fl["zones_error"])
+    elif fl.get("zones"):
+        st.markdown("**상수원보호구역:** " + ", ".join(
+            f"{z['name']} 유하거리 {z['flow_m'] / 1000:.1f}km" for z in fl["zones"]))
+    else:
+        st.markdown("**상수원보호구역:** 추적한 하류 경로에서 만나지 않음")
+    it = fl.get("intake")
+    if it:
+        rel = {"down": "대상지 하류에 있음", "up": "대상지가 취수장 하류에 있음", "none": "하류 경로에 없음",
+               "far": "직선거리가 탐색 범위 밖", "unknown": "경로 확인 불가", "error": "위치를 찾지 못함"}
+        dist = f", 유하거리 {it['flow_m'] / 1000:.1f}km" if it.get("flow_m") is not None else ""
+        near = f", 직선거리 {it['straight_m'] / 1000:.1f}km" if it.get("straight_m") is not None else ""
+        st.markdown(f"**취수장:** {rel.get(it.get('relation'), '-')}{dist}{near}"
+                    + (f" ({it['error']})" if it.get("error") else ""))
+    st.warning("자동 산정 결과입니다. 아래 지도에서 경로가 실제 물길의 하류 방향인지 확인하세요."
+               + "".join(f"\n- {r}" for r in fl.get("review") or []))
+    if fl.get("map") and os.path.exists(fl["map"]):
+        st.image(fl["map"], use_container_width=True)
+    elif fl.get("map_error"):
+        st.warning("확인 지도 작성 실패: " + fl["map_error"])
+
+
 # ====================================================================== 설정·점검
 def settings_panel():
     s = config.settings()
@@ -409,7 +446,16 @@ with tabs[1]:
                         lambda v: m.__setitem__("intake_dist_m", v if v > 0 else None), "m", help="0이면 미입력으로 처리")
             m["intake_name"] = e2.text_input("취수장 명칭", m.get("intake_name", ""))
             m["heritage"] = e3.text_input("문화재보호구역 검토 문구", m.get("heritage", ""))
-            for k in ("dem_tif", "contour_shp", "contour_field"):
+            g1, g2 = st.columns(2)
+            m["intake_location"] = g1.text_input(
+                "취수장 위치 (유하거리 산정용)", m.get("intake_location", ""), placeholder="주소 또는 위도, 경도",
+                help="입력하면 하천중심선을 따라 대상지와 취수장 사이의 유하거리를 계산합니다.")
+            m["flow_start"] = g2.text_input(
+                "배수 시작점 직접 지정 (선택)", m.get("flow_start", ""), placeholder="위도, 경도",
+                help="비우면 대상지 경계의 가장 낮은 곳에서 시작합니다. 확인 지도에서 방향이 틀리면 지정하세요.")
+            st.caption("취수장 위치나 시작점을 바꾼 뒤에는 '하류 유하거리' 항목을 다시 분석하고, ④에서 문구를 다시 생성하세요. "
+                       "이 PC에서 처음 실행할 때는 하천중심선 색인을 만드느라 몇 분 걸릴 수 있습니다.")
+            for k in ("dem_tif", "contour_shp", "contour_field", "intake_location", "flow_start"):
                 if not m.get(k):
                     m.pop(k, None)
             if st.button("옵션 저장"):
@@ -440,6 +486,7 @@ with tabs[1]:
             if sl.get("ge25") is not None and sl.get("reference_only"):
                 st.warning("경사도는 SRTM 30m 참고값입니다. 30m DEM은 급경사를 과소평가하므로 골프장 25°·40% 기준 판정에는 "
                            "정밀 DEM(등고선/GeoTIFF)을 옵션에 지정해 다시 분석하세요.")
+            flow_panel(A.get("flow"))
             r1, r2 = st.columns(2)
             with r1:
                 st.subheader("산줄기")

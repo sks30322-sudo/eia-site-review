@@ -17,7 +17,23 @@ def run_analysis(pj: Project, steps=None, progress=None):
         pj.analysis["water"].update(flags)
     if not pj.area_m2:
         pj.area_m2 = round(area_m2(pj.geom))
+    if steps is None or "flow" in steps:
+        draw_flow_check(pj)
     return pj.analysis
+
+
+def draw_flow_check(pj: Project):
+    """하류 유하경로 확인용 지도. 실패해도 분석 결과는 유지한다."""
+    fl = (pj.analysis or {}).get("flow") or {}
+    if not fl.get("path"):
+        return
+    try:
+        from .maps.layers import draw_flow_check as draw
+        pj.map_dir.mkdir(parents=True, exist_ok=True)
+        fl["map"] = draw(pj.geom, fl, pj.map_dir / "유하경로_확인.jpg")
+        fl.pop("map_error", None)
+    except Exception as e:
+        fl["map_error"] = config.mask(str(e))[:150]
 
 
 def run_maps(pj: Project, keys=None, progress=None):

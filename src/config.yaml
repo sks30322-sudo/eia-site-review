@@ -87,6 +87,8 @@ layers:
     # name 속성이 있는 도형만 저수지·호소로 본다(이름 없는 도형은 대부분 작은 수면, 중앙값 89㎡).
     # 이름이 없어도 unnamed_min_m2 이상이고 300m 안이면 '확인 필요'로 알린다.
   river_surface: {path: "하천관련/하천수계도/N3A_E0032111/N3A_E0032111.shp", enc: cp949}
+  # 하천중심선(하류 유하거리): 선 방향은 흐름과 무관 → 지형 고도로 하류를 정한다. radius=읽는 범위, max_m=추적 길이
+  stream_line: {globs: ["하천관련/*E0020000*.shp", "하천관련/*/*E0020000*.shp", "하천관련/*/*/*E0020000*.shp"], enc: cp949, name: NAME, radius: 22000, max_m: 21000}
   forest_gdb:  "임상도/TB_FGDI_FS_IM5000.gdb"
 
 radius:

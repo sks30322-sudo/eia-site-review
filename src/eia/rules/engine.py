@@ -7,6 +7,7 @@ from __future__ import annotations
 import datetime as _dt
 
 from ..analysis import ridge as ridge_mod
+from . import flow_rules
 from .phrases import P
 
 PY_PER_M2 = 0.3025
@@ -299,6 +300,13 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
     ws = pro.get("water_source")
     intake_m = m.get("intake_dist_m")
     intake_name = m.get("intake_name") or "취수장"
+    # 하류 유하거리 판정 (하천중심선). None 이면 기존 직선거리 방식
+    zj = flow_rules.judge_zone(a.get("flow"), ws)
+    ij = flow_rules.judge_intake(a.get("flow"), m.get("intake_location"), intake_name)
+    if ij and intake_m is None:
+        intake_m_shown = ij.get("straight_m")
+    else:
+        intake_m_shown = intake_m
 
     # ---------------------------------------------------- 공통 문장
     eco_txt = f"2등급 {pct(e2)}, 3등급(등급 미부여지 포함) {pct(e3)}"
@@ -348,16 +356,18 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
             body.append("․ " + lake_line(res, lake, lake_state(300)))
         box.append({"head": "○ 하천·호소 수변지역(300m 이내) 여부", "body": body + ["  - 유출수 처리대책 등 수질보전방안 수립 필요"]})
     ws_10 = ws and ws.get("dist_m") is not None and ws["dist_m"] <= 10000
-    if ws_10 or special_in or (intake_m is not None and intake_m <= 15000):
+    zone_hit = zj["status"] != "clear" if zj else bool(ws_10)
+    intake_hit = ij["status"] != "clear" if ij else (intake_m is not None and intake_m <= 15000)
+    if zone_hit or special_in or intake_hit:
         body = []
-        if ws_10:
-            body.append(f"․ 상수원보호구역({ws.get('name')}) 직선거리 {km(ws['dist_m'])}")
-        if intake_m is not None and intake_m <= 15000:
-            body.append(f"․ {intake_name} 직선거리 {km(intake_m)}")
+        if zone_hit:
+            body.append("․ " + (zj["line"] if zj else f"상수원보호구역({ws.get('name')}) 직선거리 {km(ws['dist_m'])}"))
+        if intake_hit:
+            body.append("․ " + (ij["line"] if ij else f"{intake_name} 직선거리 {km(intake_m)}"))
         if special_in:
             body.append(f"․ {special_in[0]['label']} 내 위치")
-        box.append({"head": "○ 골프장 입지기준(상수원·취수장 유하거리) 해당 여부",
-                    "body": body + ["  - 상·하류 유하거리 확인 필요"]})
+        tail = "  - 유하거리 자동 산정 경로 확인 필요" if (zj or ij) else "  - 상·하류 유하거리 확인 필요"
+        box.append({"head": "○ 골프장 입지기준(상수원·취수장 유하거리) 해당 여부", "body": body + [tail]})
 
     # ---------------------------------------------------- 입지검토 종합표
     def prow(label, keys, ox_flag=None):
@@ -382,9 +392,11 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
         dict(prow("겨울철조류동시센서스", ["census"]), optional=True),     # 육상태양광 양식
         dict(prow("겨울철새도래지", ["migratory"]), optional=True),
         {"label": "상수원보호구역", "ox": _ox(bool(ws and ws.get("inside"))),
-         "text": dist_phrase(ws) + (" (직선거리)" if ws and ws.get("dist_m") else "")},
-        {"label": "취수장", "ox": "-" if intake_m is None else _ox(intake_m == 0),
-         "text": P["intake_unknown"] if intake_m is None else f"최근접 {sep(intake_m)}({intake_name})"},
+         "text": dist_phrase(ws) + (" (직선거리)" if ws and ws.get("dist_m") else "")
+                 + (f", 하류 유하거리 {km(zj['flow_m'])}" if zj and zj.get("flow_m") else "")},
+        {"label": "취수장", "ox": "-" if intake_m_shown is None else _ox(intake_m_shown == 0),
+         "text": P["intake_unknown"] if intake_m_shown is None else f"최근접 {sep(intake_m_shown)}({intake_name})"
+                 + (f", 유하거리 {km(ij['flow_m'])}" if ij and ij.get("flow_m") is not None else "")},
     ]
 
     # ---------------------------------------------------- ① 환경보전시책 지역
@@ -452,11 +464,15 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
     ]
 
     # ---------------------------------------------------- ③ 상수원·하천
-    if ws and ws.get("dist_m") is not None and ws["dist_m"] <= 10000:
+    if zj:
+        ws_txt = zj["text"]
+    elif ws and ws.get("dist_m") is not None and ws["dist_m"] <= 10000:
         ws_txt = f"검토 필요 ({ws.get('name')} 직선거리 {km(ws['dist_m'])}, 유하거리 확인 필요)"
     else:
         ws_txt = f"해당없음 ({dist_phrase(ws)})"
-    if intake_m is None:
+    if ij:
+        in_txt = ij["text"]
+    elif intake_m is None:
         in_txt = P["intake_unknown"]
     elif intake_m <= 15000:
         in_txt = f"검토 필요 ({intake_name} 직선거리 {km(intake_m)}, 유하거리 확인 필요)"
@@ -488,8 +504,17 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
               "∘ 해당" if _near(pro.get("riparian"), 300) or (pro.get("riparian") or {}).get("inside") else "∘ 해당없음"],
         "8": [f"∘ {cross[0]['name']} 통과, 산줄기 보전방안 검토 필요" if cross else "∘ 해당없음"],
     }
-    rule1 = ws_10 or special_in or (intake_m is not None and intake_m <= 15000)
-    golf2 = {"1": ["∘ 검토 필요(유하거리 확인)" if rule1 else ("∘ 해당없음" if intake_m is not None else "∘ 해당없음(취수장 확인 필요)"),
+    states = [zj["status"] if zj else ("review" if ws_10 else None),
+              ij["status"] if ij else ("review" if intake_m is not None and intake_m <= 15000 else None)]
+    if "review" in states or special_in:
+        rule1_txt = "∘ 검토 필요(유하거리 확인)"
+    elif "unknown" in states:
+        rule1_txt = "∘ 확인 필요(유하거리)"
+    elif ij or intake_m is not None:
+        rule1_txt = "∘ 해당없음"
+    else:
+        rule1_txt = "∘ 해당없음(취수장 확인 필요)"
+    golf2 = {"1": [rule1_txt,
                    "∘ 해당없음",
                    "∘ 확인 필요" if special_in else "∘ 해당없음"]}
 
@@ -560,8 +585,13 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
                       "식생보전 3등급 중첩 지역 및 능선축 보전방안 검토 필요")
     nature.append(" ․ 우수경관(지형, 지질 등) 및 멸종위기야생동식물 부분은 환경영향평가시 해당 분야 상세 조사시 정밀 재조사 필요")
     water = []
-    if ws_10:
+    if zj:
+        if zj["status"] != "clear":
+            water.append(" ․ " + zj["line"])
+    elif ws_10:
         water.append(f" ․ 상수원보호구역({ws.get('name')}) 직선거리 {km(ws['dist_m'])}, 유하거리 확인 필요")
+    if ij and ij["status"] != "clear":
+        water.append(" ․ " + ij["line"])
     for x in wnear:
         water.append(f" ․ {x['name']}({x['cat']}) {sep(x['dist_m'])}")
     if lake_state(300) != "clear":
