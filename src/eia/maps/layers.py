@@ -88,7 +88,10 @@ def draw_flow_check(parcel4326, flow: dict, out) -> str:
     origin = to_web(Point(flow["origin"]))
     intake = flow.get("intake") or {}
     marks = [to_web(Point(intake["lonlat"]))] if intake.get("lonlat") and intake.get("relation") != "far" else []
-    x0, y0, x1, y1 = unary_union([line, site, *marks]).bounds
+    from ..rules.flow_rules import auto_hits
+    found = auto_hits((flow.get("intake_auto") or {}).get("items") or [])
+    auto_marks = [to_web(Point(i["lonlat"])) for i in found]
+    x0, y0, x1, y1 = unary_union([line, site, *marks, *auto_marks]).bounds
     lat = flow["origin"][1]
     k, aspect = math.cos(math.radians(lat)), 1.4
     width = max(x1 - x0, (y1 - y0) * aspect) * 1.18 * k
@@ -115,6 +118,10 @@ def draw_flow_check(parcel4326, flow: dict, out) -> str:
     for p in marks:
         cv.ax.plot(p.x, p.y, "s", color="#6a1b9a", ms=11, zorder=29)
         legend.append(Line2D([0], [0], marker="s", color="#6a1b9a", lw=0, ms=10, label="취수장(입력 위치)"))
+    for p in auto_marks:
+        cv.ax.plot(p.x, p.y, "D", color="#ef6c00", mec="white", ms=10, zorder=29)
+    if auto_marks:
+        legend.append(Line2D([0], [0], marker="D", color="#ef6c00", lw=0, ms=9, label="취·정수장(자동, 위치 확인)"))
     cv.decorate(legend=legend)
     return cv.save(str(out))
 

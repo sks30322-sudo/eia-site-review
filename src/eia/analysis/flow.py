@@ -407,7 +407,7 @@ def analyze(p5186, p4326=None, opts: dict | None = None) -> dict:
            "joins": {"count": len(main["joins"]), "total_m": round(sum(main["joins"])),
                      "max_m": round(max(main["joins"], default=0))},
            "rise_m": round(main["rise_m"], 1), "review": review_reasons(approach, main),
-           "zones": [], "zones_error": None, "intake": None}
+           "zones": [], "zones_error": None, "intake": None, "intake_auto": None}
     wgs = gisio.reproject(line.simplify(5), gisio.WORK_CRS, "EPSG:4326")
     org = gisio.reproject(Point(origin), gisio.WORK_CRS, "EPSG:4326")
     res["path"] = [[round(c[0], 6), round(c[1], 6)] for c in wgs.coords]
@@ -430,4 +430,19 @@ def analyze(p5186, p4326=None, opts: dict | None = None) -> dict:
             res["intake"] = dict(info, location=where, lonlat=[round(lon, 6), round(lat, 6)])
         except Exception as e:
             res["intake"] = {"relation": "error", "location": where, "error": config.mask(str(e))[:150]}
+    else:
+        res["intake_auto"] = auto_intake(net, main, p5186, approach, max_m)
     return res
+
+
+def auto_intake(net: Network, main: dict, p5186, approach: float, max_m: float) -> dict:
+    """재난안전데이터의 취·정수장 후보와 하류 경로의 관계. 실패해도 유하거리 결과는 유지한다."""
+    from . import intake
+    try:
+        found = intake.nearby(p5186)
+        for item in found["items"]:
+            rel = intake_relation(net, main, item.pop("xy"), p5186, approach, max_m)
+            item.update(relation=rel["relation"], flow_m=rel["flow_m"])
+        return found
+    except Exception as e:
+        return {"error": config.mask(str(e))[:150]}

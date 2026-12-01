@@ -303,7 +303,13 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
     # 하류 유하거리 판정 (하천중심선). None 이면 기존 직선거리 방식
     zj = flow_rules.judge_zone(a.get("flow"), ws)
     ij = flow_rules.judge_intake(a.get("flow"), m.get("intake_location"), intake_name)
-    if ij and intake_m is None:
+    # 직접 입력한 위치·거리가 없을 때만 재난안전데이터 취·정수장 후보를 쓴다
+    auto = None if ij or intake_m is not None or (m.get("intake_location") or "").strip() \
+        else flow_rules.judge_auto(a.get("flow"))
+    ij = ij or auto
+    if auto:
+        intake_m_shown = None
+    elif ij and intake_m is None:
         intake_m_shown = ij.get("straight_m")
     else:
         intake_m_shown = intake_m
@@ -357,7 +363,10 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
         box.append({"head": "○ 하천·호소 수변지역(300m 이내) 여부", "body": body + ["  - 유출수 처리대책 등 수질보전방안 수립 필요"]})
     ws_10 = ws and ws.get("dist_m") is not None and ws["dist_m"] <= 10000
     zone_hit = zj["status"] != "clear" if zj else bool(ws_10)
-    intake_hit = ij["status"] != "clear" if ij else (intake_m is not None and intake_m <= 15000)
+    if auto:
+        intake_hit = auto["status"] == "review"       # 후보가 기준 이내일 때만 요약 상자에 올림
+    else:
+        intake_hit = ij["status"] != "clear" if ij else (intake_m is not None and intake_m <= 15000)
     if zone_hit or special_in or intake_hit:
         body = []
         if zone_hit:
@@ -395,7 +404,8 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
          "text": dist_phrase(ws) + (" (직선거리)" if ws and ws.get("dist_m") else "")
                  + (f", 하류 유하거리 {km(zj['flow_m'])}" if zj and zj.get("flow_m") else "")},
         {"label": "취수장", "ox": "-" if intake_m_shown is None else _ox(intake_m_shown == 0),
-         "text": P["intake_unknown"] if intake_m_shown is None else f"최근접 {sep(intake_m_shown)}({intake_name})"
+         "text": auto["row"] if auto else
+                 P["intake_unknown"] if intake_m_shown is None else f"최근접 {sep(intake_m_shown)}({intake_name})"
                  + (f", 유하거리 {km(ij['flow_m'])}" if ij and ij.get("flow_m") is not None else "")},
     ]
 

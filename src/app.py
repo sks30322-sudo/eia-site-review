@@ -55,6 +55,47 @@ SHP_HELP = """
 """
 
 
+def intake_candidates(auto):
+    """재난안전데이터 취·정수장 후보 목록과 '취수장으로 지정'."""
+    from eia.rules.flow_rules import auto_hits
+    if auto.get("error"):
+        st.warning("취·정수장 자료를 조회하지 못했습니다: " + auto["error"])
+        return
+    items = auto.get("items") or []
+    st.markdown(f"**취·정수장 후보 (재난안전데이터 {auto.get('year', '')}년 자료):** 직선 15km 이내 {len(items)}곳, "
+                f"기준 유하거리 이내 {len(auto_hits(items))}곳")
+    st.caption("이 자료는 **취수장과 정수장을 구분하지 않고** 시설명이 없습니다. 위치는 주소를 좌표로 바꾼 것이라 "
+               "실제 취수 지점과 다를 수 있습니다. 그래서 자동 결과만으로는 '해당없음'을 쓰지 않습니다.")
+    if auto.get("stale"):
+        st.warning("API 를 갱신하지 못해 이 PC에 저장된 이전 목록을 사용했습니다.")
+    missing = list(auto.get("unlocated") or [])
+    if missing or auto.get("errors"):
+        st.warning(f"주변 시·군·구 주소 중 위치를 확인하지 못한 시설 {len(missing)}곳 — 직접 확인하세요: "
+                   + ", ".join(missing[:8]) + (" …" if len(missing) > 8 else "")
+                   + (f" (일시 오류 {auto['errors']}건은 다시 분석하면 재시도합니다)" if auto.get("errors") else ""))
+    if not items:
+        return
+    rel = {"down": "대상지 하류", "up": "대상지가 시설 하류", "none": "하류 경로에 없음", "unknown": "확인 불가"}
+    st.dataframe([{"주소": i["address"], "직선거리(km)": round(i["straight_m"] / 1000, 1),
+                   "경로와의 관계": rel.get(i.get("relation"), "-"),
+                   "유하거리(km)": None if i.get("flow_m") is None else round(i["flow_m"] / 1000, 1),
+                   "위치": "리·동 근사" if i.get("approx") else "번지"} for i in items],
+                 use_container_width=True, hide_index=True)
+    p = pj()
+    st.caption("지정하면 **그 시설 하나만** 취수장으로 보고 판정합니다(다른 후보는 판정에서 빠짐). "
+               "자동 후보로 되돌리려면 ② 분석 옵션의 취수장 위치를 지우고 다시 분석하세요.")
+    c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
+    pick = c1.selectbox("실제 취수장으로 확인한 시설", range(len(items)), index=None, placeholder="선택",
+                        format_func=lambda n: items[n]["address"], key=f"intake_pick_{p.site}")
+    if c2.button("취수장 위치로 지정", disabled=pick is None, use_container_width=True, key=f"intake_set_{p.site}"):
+        lon, lat = items[pick]["lonlat"]
+        p.manual["intake_location"] = f"{lat:.6f}, {lon:.6f}"
+        p.manual["intake_name"] = f"{items[pick]['address']} 취수장"
+        p.save()
+        st.toast("취수장 위치로 지정했습니다. 정확한 취수 지점의 좌표를 알면 고친 뒤 '하류 유하거리'를 다시 분석하세요.")
+        st.rerun()
+
+
 def flow_panel(fl):
     """② 하류 유하거리 결과와 경로 확인 지도."""
     if not fl or fl.get("error"):
@@ -84,6 +125,8 @@ def flow_panel(fl):
         near = f", 직선거리 {it['straight_m'] / 1000:.1f}km" if it.get("straight_m") is not None else ""
         st.markdown(f"**취수장:** {rel.get(it.get('relation'), '-')}{dist}{near}"
                     + (f" ({it['error']})" if it.get("error") else ""))
+    if fl.get("intake_auto"):
+        intake_candidates(fl["intake_auto"])
     st.warning("자동 산정 결과입니다. 아래 지도에서 경로가 실제 물길의 하류 방향인지 확인하세요."
                + "".join(f"\n- {r}" for r in fl.get("review") or []))
     if fl.get("map") and os.path.exists(fl["map"]):
@@ -449,7 +492,8 @@ with tabs[1]:
             g1, g2 = st.columns(2)
             m["intake_location"] = g1.text_input(
                 "취수장 위치 (유하거리 산정용)", m.get("intake_location", ""), placeholder="주소 또는 위도, 경도",
-                help="입력하면 하천중심선을 따라 대상지와 취수장 사이의 유하거리를 계산합니다.")
+                help="비우면 재난안전데이터의 취·정수장 후보를 자동으로 찾습니다. 입력하면 그 위치를 취수장으로 보고 "
+                     "하천중심선을 따라 유하거리를 계산합니다.")
             m["flow_start"] = g2.text_input(
                 "배수 시작점 직접 지정 (선택)", m.get("flow_start", ""), placeholder="위도, 경도",
                 help="비우면 대상지 경계의 가장 낮은 곳에서 시작합니다. 확인 지도에서 방향이 틀리면 지정하세요.")

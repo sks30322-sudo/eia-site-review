@@ -27,6 +27,7 @@ DEFAULTS = {
     "vworld_key_file": r"{nas_root}\API Key\브이월드_회사계정_www.vworld.kr_건물통합정보.txt",
     "eco_key_file": r"{nas_root}\API Key\공공테이터포털_회사계정_data.go.kr_생태자연도.txt",
     "landslide_key_file": r"{nas_root}\API Key\생활안전정보_safemap.go.kr_산사태위험지도.txt",
+    "intake_key_file": r"{nas_root}\API Key\*safetydata*.txt",       # 파일 이름이 바뀌어도 찾도록 * 사용
     "template": r"{nas_root}\..\00_자동화 보고서 양식\입지검토서 양식.hwpx",          # 골프장
     "template_general": r"{nas_root}\..\00_자동화 보고서 양식\2_입지검토 작성예시\일반사업_입지검토.hwpx",
     "template_solar": r"{nas_root}\..\00_자동화 보고서 양식\2_입지검토 작성예시\육상태양광_입지검토.hwpx",
@@ -309,10 +310,18 @@ def api_endpoint_key(name: str) -> tuple[str, str]:
     if env:
         return default_ep, env.strip()
     path = _expand(settings().get(f"{name}_key_file", ""))
+    if "*" in path:                                  # 여러 개면 가장 최근에 고친 파일
+        found = sorted(_glob.glob(path), key=os.path.getmtime)
+        path = found[-1] if found else path
     if not path or not os.path.exists(path):
         raise RuntimeError(f"{name} API 키 파일을 찾을 수 없습니다 (설정 확인): {path}")
-    toks = Path(path).read_text(encoding="utf-8").split()
-    ep = next((t for t in toks if t.startswith("http")), default_ep)
+    toks = Path(path).read_text(encoding="utf-8-sig").split()
+    if name == "intake":                             # '/V2/api/DSSP-IF-…?serviceKey=xxxx' 형태도 허용
+        ep = next((t.split("?")[0] for t in toks if "DSSP-IF-" in t), "")
+        if ep and not ep.startswith("http"):
+            ep = "https://www.safetydata.go.kr/" + ep.lstrip("/")
+    else:
+        ep = next((t for t in toks if t.startswith("http")), default_ep)
     return ep, (toks[-1].strip() if toks else "")
 
 
@@ -322,7 +331,7 @@ def api_key(name: str) -> str:
 
 
 def mask(text: str) -> str:
-    for n in ("vworld", "eco", "landslide"):
+    for n in ("vworld", "eco", "landslide", "intake"):
         try:
             k = api_key(n)
             if k:
@@ -376,6 +385,12 @@ def diagnostics() -> list[tuple[str, bool, str]]:
     out.append(("하천중심선(유하거리)", True,
                 f"N3L_E0020000 {len(streams)}개" if streams else
                 "N3L_E0020000(하천중심선) shp 없음 → 유하거리는 '확인 필요'. NAS 하천관련\\하천중심선 폴더에 넣으세요"))
+    try:
+        api_key("intake")
+        out.append(("취·정수장 API 키", True, "재난안전데이터공유플랫폼 (유하거리 후보 조회)"))
+    except Exception:
+        out.append(("취·정수장 API 키", True,            # 없어도 동작: 취수장은 직접 입력
+                    "키 파일 없음 → 취수장은 직접 입력. NAS API Key 폴더에 safetydata 키 파일을 넣으세요"))
     o = output_dir()
     out.append(("입지검토서 저장 위치", True, str(o)))
     return out
