@@ -19,6 +19,8 @@ New-Item -ItemType Directory -Force $Build, $Stage, $Dist | Out-Null
 
 # ---------------------------------------------------------------- 1) 런타임
 $Rt = Join-Path $Stage "runtime"
+# 빌드하는 PC에 설치된 패키지를 pip 이 '이미 설치됨'으로 보고 런타임에서 빠뜨리지 않도록 차단
+$env:PYTHONNOUSERSITE = "1"
 if (-not $SkipRuntime -or -not (Test-Path (Join-Path $Rt "python.exe"))) {
     if (Test-Path $Rt) { Remove-Item -Recurse -Force $Rt }
     $zip = Join-Path $Build "python-$PyVer-embed-amd64.zip"
@@ -42,11 +44,22 @@ if (-not $SkipRuntime -or -not (Test-Path (Join-Path $Rt "python.exe"))) {
     Get-ChildItem (Join-Path $Rt "Lib\site-packages") -Directory | Where-Object { $_.Name -in @("tests") } | Remove-Item -Recurse -Force
 }
 
+Copy-Item (Join-Path $PSScriptRoot "sitecustomize.py") (Join-Path $Rt "Lib\site-packages") -Force
+# Visual C++ 런타임: 일부 패키지가 필요로 한다. 재배포 패키지가 없는 PC에서도 실행되도록 python.exe 옆에 넣는다
+foreach ($dll in "msvcp140.dll", "msvcp140_1.dll", "msvcp140_atomic_wait.dll") {
+    Copy-Item (Join-Path $env:SystemRoot "System32\$dll") $Rt -Force
+}
+Remove-Item Env:PYTHONNOUSERSITE      # 아래 검사는 환경변수 없이도 차단되는지 확인한다
+
 # ---------------------------------------------------------------- 2) src
 $S = Join-Path $Stage "src"
 if (Test-Path $S) { Remove-Item -Recurse -Force $S }
 Copy-Item (Join-Path $Root "src") $S -Recurse
 Get-ChildItem $S -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
+
+# 런타임 검사: 의존성 누락·외부 폴더 사용·서버 시작 실패가 있으면 설치 파일을 만들지 않는다
+& (Join-Path $Rt "python.exe") -B (Join-Path $PSScriptRoot "check_runtime.py") $Rt $S
+if ($LASTEXITCODE) { throw "런타임 검사 실패" }
 
 # ---------------------------------------------------------------- 3) 설치 파일
 $iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") |
