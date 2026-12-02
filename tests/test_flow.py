@@ -125,12 +125,12 @@ WS = {"name": "가상보호구역", "dist_m": 6000, "inside": False, "radius_m":
     (fl(zones=[{"name": "가", "flow_m": 9000}]), WS, "review"),
     (fl(zones=[{"name": "가", "flow_m": 18000}]), WS, "review"),
     (fl(), WS, "clear"),                                                  # 경로 충분 + 사유 없음 + 만나지 않음
-    (fl(review=["저지대"]), WS, "unknown"),                                # 경로가 불확실하면 해당없음 아님
-    (fl(length_m=7000), WS, "unknown"),                                   # 중간에 끊김
+    (fl(review=["저지대"]), WS, "clear"),                                  # 하류에 없으면 경로 확인 문구 없이 해당없음
+    (fl(length_m=7000), WS, "clear"),
     (fl(zones_error="조회 실패"), WS, "unknown"),
     (fl(length_m=100, review=["끊김"]), dict(WS, dist_m=25000), "clear"),   # 직선거리가 이미 20km 초과
     (fl(length_m=100), dict(WS, dist_m=None), "clear"),
-    (fl(length_m=100), {"error": "x"}, "unknown"),
+    (fl(length_m=100), {"error": "x"}, "clear"),
 ])
 def test_judge_zone(flow_result, ws, status):
     assert flow_rules.judge_zone(flow_result, ws)["status"] == status
@@ -147,10 +147,10 @@ def intake(rel, d=None, s=3000, loc="36.5, 127.0"):
 
 @pytest.mark.parametrize("info, review, status", [
     (intake("down", 14000), [], "review"), (intake("down", 17000), [], "clear"),
-    (intake("down", 17000), ["저지대"], "unknown"),
-    (intake("up", 900, s=500), [], "review"), (intake("up", 2500, s=2000), [], "clear"),
-    (intake("none"), [], "clear"), (intake("none"), ["저지대"], "unknown"),
-    (intake("unknown"), [], "unknown"), (intake("far", s=40000), ["저지대"], "clear"),
+    (intake("down", 17000), ["저지대"], "clear"),
+    (intake("up", 900, s=500), [], "clear"),                      # 대상지 상류의 시설은 보지 않음
+    (intake("none"), [], "clear"), (intake("none"), ["저지대"], "clear"),
+    (intake("unknown"), [], "clear"), (intake("far", s=40000), ["저지대"], "clear"),
     (intake("error"), [], "unknown"),
 ])
 def test_judge_intake(info, review, status):
@@ -175,19 +175,19 @@ def ws_row(c):
     return next(r["value"] for r in c["check3"] if r["label"].startswith("상수원보호구역이"))
 
 
-def test_without_flow_keeps_straight_distance_wording():
+def test_without_flow_has_no_straight_distance():
     for flow_result in (None, {"status": "자료 미확보"}):
-        assert ws_row(content(flow_result)) == "검토 필요 (가상보호구역 직선거리 약 6.0km, 유하거리 확인 필요)"
-    assert content(None, {"intake_dist_m": 20000})["golf2"]["1"][0] == "∘ 검토 필요(유하거리 확인)"
+        assert ws_row(content(flow_result)) == "확인 필요 (하천중심선 유하거리 미산정)"
+    assert content(None, {"intake_dist_m": 20000})["golf2"]["1"][0] == "∘ 확인 필요(유하거리)"
 
 
 def test_flow_wording_reaches_report():
     c = content(fl(zones=[{"name": "가상보호구역", "flow_m": 8200}]))
     assert "하류방향 유하거리 약 8.2km" in ws_row(c)
     assert c["golf2"]["1"][0] == "∘ 검토 필요(유하거리 확인)"
-    assert "하류 유하거리 약 8.2km" in next(r["text"] for r in c["summary_table"] if r["label"] == "상수원보호구역")
+    assert "하류방향 유하거리 약 8.2km" in next(r["text"] for r in c["summary_table"] if r["label"] == "상수원보호구역")
     c = content(fl(review=["저지대"]))
-    assert ws_row(c).startswith("확인 필요") and c["golf2"]["1"][0] == "∘ 확인 필요(유하거리)"
+    assert ws_row(c).startswith("해당없음") and "확인 필요" not in ws_row(c)
 
 
 # ------------------------------------------------------------------ 큰 shp 위치 색인

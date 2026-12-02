@@ -9,6 +9,21 @@ from .project import Project
 from .rules import make_content
 
 
+def fill_zoning(pj: Project, force: bool = False) -> str:
+    """V-World 용도지역도로 용도지역을 채운다. 직접 입력한 값은 force 가 아니면 덮어쓰지 않는다. 실패 시 메시지."""
+    from .analysis import zoning
+    if pj.zoning and not force and not pj.manual.get("zoning_auto"):
+        return ""
+    try:
+        txt = zoning.text(zoning.lookup(pj.geom))
+    except Exception as e:
+        return "용도지역 조회 실패: " + config.mask(str(e))[:120]
+    if not txt:
+        return "V-World 용도지역도에서 대상지의 용도지역을 찾지 못했습니다"
+    pj.zoning, pj.manual["zoning_auto"] = txt, True
+    return ""
+
+
 def run_analysis(pj: Project, steps=None, progress=None):
     flags = {k: v for k, v in ((pj.analysis or {}).get("water") or {}).items()
              if k in ("map_stale", "reservoir_corrected")}      # 수계 분석을 다시 해도 옛 수계도·안내 표시는 유지
@@ -17,6 +32,7 @@ def run_analysis(pj: Project, steps=None, progress=None):
         pj.analysis["water"].update(flags)
     if not pj.area_m2:
         pj.area_m2 = round(area_m2(pj.geom))
+    fill_zoning(pj)
     if steps is None or "flow" in steps:
         draw_flow_check(pj)
     return pj.analysis

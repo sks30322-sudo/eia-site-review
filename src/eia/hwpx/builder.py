@@ -806,6 +806,7 @@ class HwpxReport:
         hpf = hpf.replace("</opf:manifest>", items + "</opf:manifest>")
         out = Path(out)
         out.parent.mkdir(parents=True, exist_ok=True)
+        check_writable(out)
         tmp = out.with_suffix(".tmp")
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zo:
             for info in self.z.infolist():
@@ -826,9 +827,33 @@ class HwpxReport:
                 zo.writestr(zi, data)
             for k, p in self.new_images.items():
                 zo.write(p, f"BinData/{k}.jpg")
-        os.replace(tmp, out)
+        try:
+            os.replace(tmp, out)
+        except PermissionError:                      # 한글에서 같은 파일을 열어 둔 경우
+            tmp.unlink(missing_ok=True)
+            raise OutputLocked(out) from None
         return {"path": str(out), "size": out.stat().st_size, "residual": residual, "warnings": self.warnings,
                 "layout": self.fit_log}
+
+
+class OutputLocked(PermissionError):
+    """내보낼 hwpx 가 다른 프로그램(한글 등)에서 열려 있어 덮어쓸 수 없음."""
+
+    def __init__(self, path):
+        self.path = str(path)
+        super().__init__(f"'{Path(path).name}' 파일이 한글 등에서 열려 있어 저장할 수 없습니다. "
+                         "열려 있는 hwpx 창을 모두 닫은 뒤 다시 [hwpx 생성]을 눌러 주세요.")
+
+
+def check_writable(out) -> None:
+    """같은 이름의 hwpx 가 열려 있으면(쓰기 잠금) 작업 전에 OutputLocked."""
+    out = Path(out)
+    if out.exists():
+        try:
+            with open(out, "ab"):
+                pass
+        except PermissionError:
+            raise OutputLocked(out) from None
 
 
 # ====================================================================== 내용 적용

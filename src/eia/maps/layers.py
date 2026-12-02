@@ -36,7 +36,7 @@ SPEC = {
     "eco": dict(aspect=0.78, width_m=2400, layer="Base", alpha=1.0),
     "forest_type": dict(aspect=1.75, width_m=3000, layer="Base", alpha=0.5),
     "forest_age": dict(aspect=1.75, width_m=3000, layer="Base", alpha=0.5),
-    "ridge": dict(aspect=1.75, width_m=9000, layer="Base", alpha=0.8),
+    "ridge": dict(aspect=1.75, width_m=5000, layer="Base", alpha=0.8),
     "slope": dict(aspect=1.75, width_m=3000, layer="Base", alpha=0.5),
     "basin": dict(aspect=1.75, width_m=14000, layer="Base", alpha=0.8),
     "water": dict(aspect=1.75, width_m=6000, layer="Base", alpha=0.8),
@@ -121,7 +121,7 @@ def draw_flow_check(parcel4326, flow: dict, out) -> str:
     for p in auto_marks:
         cv.ax.plot(p.x, p.y, "D", color="#ef6c00", mec="white", ms=10, zorder=29)
     if auto_marks:
-        legend.append(Line2D([0], [0], marker="D", color="#ef6c00", lw=0, ms=9, label="취·정수장(자동, 위치 확인)"))
+        legend.append(Line2D([0], [0], marker="D", color="#ef6c00", lw=0, ms=9, label="취·정수장(주소 필지 중심)"))
     cv.decorate(legend=legend)
     return cv.save(str(out))
 
@@ -146,7 +146,7 @@ def default_settings(ctx: Ctx | None = None) -> dict:
     for k, s in SPEC.items():
         w = s["width_m"]
         if ctx is not None:
-            mult = {"loc": 3.0, "eco": 1.6, "ridge": 4, "basin": 6, "water": 3, "census": 4}.get(k, 1.6)
+            mult = {"loc": 3.0, "eco": 1.6, "ridge": 2.6, "basin": 6, "water": 3, "census": 4}.get(k, 1.6)
             w = max(w, round(ctx.size_m * mult, -2))
         out[k] = {"width_m": w, "shift_x": 0, "shift_y": 0, "callout_dx": None, "callout_dy": None}
     return out
@@ -156,7 +156,8 @@ def _canvas(ctx: Ctx, key: str, st: dict) -> MapCanvas:
     s = SPEC[key]
     k = np.cos(np.radians(ctx.lat))
     c = (ctx.center[0] + st.get("shift_x", 0) / k, ctx.center[1] + st.get("shift_y", 0) / k)
-    return MapCanvas(c, st["width_m"], s["aspect"], s["layer"], s["alpha"], lat=ctx.lat)
+    return MapCanvas(c, st["width_m"], s["aspect"], s["layer"], s["alpha"], lat=ctx.lat,
+                     overlay="Hybrid" if key == "loc" else None)         # 위치도: 도로·관공서·하천·산 이름
 
 
 def _radius(cv: MapCanvas, ctx: Ctx):
@@ -200,9 +201,9 @@ def map_loc(ctx: Ctx, st: dict, cv: MapCanvas):
         for h in basin_mod.load_basins(ctx.p5186, 0):
             if h["name"] == main["name"]:
                 b = to_web(h["_f"].geom).boundary
-                cv.draw(b, color="black", linewidth=5.5, zorder=5)
-                cv.draw(b, color="#ffe600", linewidth=3.2, zorder=6, linestyle=(0, (5, 3)))
-                leg.append(Line2D([0], [0], color="#ffe600", lw=3, ls=(0, (5, 3)),
+                cv.draw(b, color="black", linewidth=2.4, zorder=5)
+                cv.draw(b, color="#ffe600", linewidth=1.3, zorder=6, linestyle=(0, (5, 3)))
+                leg.append(Line2D([0], [0], color="#ffe600", lw=1.5, ls=(0, (5, 3)),
                                   label=f"수질오염총량 단위유역 경계({main['name']})"))
                 break
     draw_parcel(cv, ctx.pweb, fill_alpha=0.0)
@@ -313,7 +314,7 @@ def map_ridge(ctx: Ctx, st: dict, cv: MapCanvas):
 def map_slope(ctx: Ctx, st: dict, cv: MapCanvas):
     from ..analysis import slope as sl
     pg = None
-    if ctx.opts and (ctx.opts.get("dem_tif") or ctx.opts.get("contour_shp")):
+    if sl.precise_source(ctx.opts) is not None:
         b5186 = gisio.reproject(_ebox(cv), WEB, gisio.WORK_CRS).bounds
         try:
             pg = sl.precise_grid(b5186, ctx.opts)
@@ -520,12 +521,22 @@ def water_width(ctx: Ctx, width_m: float) -> float:
     return max(width_m, min(round(half_w * 2 * 1.12, -2), WATER_MAX_WIDTH))
 
 
+def ridge_width(ctx: Ctx, width_m: float) -> float:
+    """가장 가까운 산줄기가 도면 안에 보이도록(통과하면 그대로), 최대 9km."""
+    near = [v["dist_m"] for v in ((ctx.analysis.get("ridge") or {}).get("nearest") or {}).values() if v]
+    if not near or (ctx.analysis.get("ridge") or {}).get("crossing"):
+        return width_m
+    return max(width_m, min(round(min(near) * 2 * 1.25, -2), 9000))
+
+
 def render(ctx: Ctx, key: str, settings: dict | None = None) -> str:
     default = default_settings(ctx)[key]
     st = dict(default)
     st.update((settings or {}).get(key) or {})
     if key == "water" and st["width_m"] == default["width_m"]:       # 폭을 직접 바꾸지 않은 경우만 자동 확대
         st["width_m"] = water_width(ctx, st["width_m"])
+    if key == "ridge" and st["width_m"] == default["width_m"]:
+        st["width_m"] = ridge_width(ctx, st["width_m"])
     cv = _canvas(ctx, key, st)
     FUNCS[key](ctx, st, cv)
     ctx.out_dir.mkdir(parents=True, exist_ok=True)

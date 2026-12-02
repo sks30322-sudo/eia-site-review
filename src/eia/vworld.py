@@ -68,7 +68,7 @@ def get_features(data: str, geom_filter: str, size: int = 1000, attr_filter: str
 
 
 def tile_url(layer: str, z: int, ty: int, tx: int) -> str:
-    ext = "png" if layer == "Base" else "jpeg"
+    ext = "png" if layer in ("Base", "Hybrid") else "jpeg"
     return f"{BASE}/wmts/1.0.0/{config.api_key('vworld')}/{layer}/{z}/{ty}/{tx}.{ext}"
 
 

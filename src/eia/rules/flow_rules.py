@@ -1,10 +1,11 @@
 """하류 유하거리 판정 (상수원보호구역·취수장).
 
-기준: 일반상수원 10km / 광역상수원 20km / 취수장 상류 15km·하류 1km (유하거리).
-자동 산정 경로는 틀릴 수 있으므로 '해당없음'은 확실할 때만 쓴다.
-  - 직선거리가 기준거리를 넘으면 해당없음 (유하거리는 직선거리보다 짧을 수 없다)
-  - 경로가 기준거리까지 이어지고 확인 사유가 없는데 대상이 없으면 해당없음
-  - 그 밖에는 확인 필요
+기준: 일반상수원 10km / 광역상수원 20km / 취·정수장 15km (대상지 하류 유하거리).
+같은 수계에서 대상지의 하류에 있는 경우만 유하거리를 보고, 직선거리는 문구에 쓰지 않는다.
+  - 상수원보호구역: 대상지 경계에서 보호구역 경계까지 하천중심선 거리
+  - 취·정수장: 대상지 경계에서 시설 주소 필지 중심까지 하천중심선 거리 (취수장·정수장을 구분하지 않음)
+하류 경로에서 만나지 않으면(하류에 없으면) 경로·위치 확인 문구 없이 '해당없음'으로 쓴다.
+조회·산정 자체가 실패한 경우만 '확인 필요'.
 상태: review(검토 필요) / clear(해당없음) / unknown(확인 필요). 유하거리를 쓸 수 없으면 None → 기존(직선거리) 문구.
 """
 from __future__ import annotations
@@ -12,7 +13,7 @@ from __future__ import annotations
 from ..analysis.flow import STATUS_OK, TAG
 
 ZONE_LOCAL_M, ZONE_WIDE_M = 10000, 20000
-INTAKE_UP_M, INTAKE_DOWN_M = 15000, 1000
+INTAKE_DOWN_M = 15000
 
 
 def _km(m) -> str:
@@ -34,13 +35,11 @@ def judge_zone(flow, ws) -> dict | None:
         return {"status": "review", "flow_m": 0, "name": name, "text": f"검토 필요 ({name} 대상지 저촉)",
                 "line": f"상수원보호구역({name}) 대상지 저촉"}
     if none_nearby or (straight is not None and straight > ZONE_WIDE_M):
-        why = "반경 내 상수원보호구역 없음" if none_nearby else f"{name} 직선거리 {_km(straight)}"
+        why = "반경 내 상수원보호구역 없음" if none_nearby else "하류 20km 이내 상수원보호구역 없음"
         return {"status": "clear", "flow_m": None, "name": name, "text": f"해당없음 ({why})", "line": why}
-    straight_txt = f"{name} 직선거리 {_km(straight)}" if straight is not None else "직선거리 확인 필요"
     if flow.get("zones_error"):
         return {"status": "unknown", "flow_m": None, "name": name,
-                "text": f"확인 필요 (상수원보호구역 경계 조회 실패, {straight_txt})",
-                "line": f"{straight_txt}, 유하거리 확인 필요"}
+                "text": "확인 필요 (상수원보호구역 경계 조회 실패)", "line": "상수원보호구역 유하거리 확인 필요"}
     first = next(iter(flow.get("zones") or []), None)
     if first and first["flow_m"] <= ZONE_WIDE_M:
         n, d = first["name"], first["flow_m"]
@@ -48,16 +47,8 @@ def judge_zone(flow, ws) -> dict | None:
         return {"status": "review", "flow_m": d, "name": n,
                 "text": f"검토 필요 ({n} 하류방향 유하거리 {_km(d)}{extra}, {TAG})",
                 "line": f"상수원보호구역({n}) 하류방향 유하거리 {_km(d)}{extra} ({TAG})"}
-    if flow.get("length_m", 0) >= ZONE_WIDE_M and not flow.get("review"):
-        return {"status": "clear", "flow_m": None, "name": name,
-                "text": f"해당없음 (하류 20km 경로에 상수원보호구역 없음, {straight_txt}, {TAG})",
-                "line": "하류 20km 경로에 상수원보호구역 없음"}
-    if flow.get("length_m", 0) >= ZONE_WIDE_M:
-        why = "하류 20km 자동 경로에서 만나지 않으나 경로 확인 필요"
-    else:
-        why = f"하류 {_km(flow.get('length_m', 0))}까지만 추적됨"
-    return {"status": "unknown", "flow_m": None, "name": name, "text": f"확인 필요 ({why}, {straight_txt})",
-            "line": f"{straight_txt}, 유하거리 확인 필요"}
+    why = "하류 20km 이내 상수원보호구역 없음"
+    return {"status": "clear", "flow_m": None, "name": name, "text": f"해당없음 ({why})", "line": why}
 
 
 def judge_intake(flow, location: str, intake_name: str) -> dict | None:
@@ -76,73 +67,51 @@ def judge_intake(flow, location: str, intake_name: str) -> dict | None:
     rel, d, s = info.get("relation"), info.get("flow_m"), info.get("straight_m")
     if rel == "error":
         return out("unknown", "확인 필요 (취수장 위치를 찾지 못함)", f"{intake_name} 위치 확인 필요")
-    s_txt = f"직선거리 {_km(s)}" if s is not None else "직선거리 확인 필요"
-    unsure = out("unknown", f"확인 필요 ({intake_name} {s_txt}, 유하거리 확인 필요)",
-                 f"{intake_name} {s_txt}, 유하거리 확인 필요", straight=s)
-    if rel == "far" or (s is not None and s > INTAKE_UP_M):
-        return out("clear", f"해당없음 ({intake_name} {s_txt})", f"{intake_name} {s_txt}", straight=s)
-    if rel == "down":
+    if rel == "down" and d is not None and d <= INTAKE_DOWN_M:
         text = f"대상지에서 {intake_name}까지 하류방향 유하거리 {_km(d)}"
-        if d <= INTAKE_UP_M:
-            return out("review", f"검토 필요 ({text}, {TAG})", f"{text} ({TAG})", d, s)
-        return unsure if flow.get("review") else out("clear", f"해당없음 ({text}, {TAG})", text, d, s)
-    if rel == "up":
-        text = f"대상지가 {intake_name} 하류, 유하거리 {_km(d)}"
-        if d <= INTAKE_DOWN_M:
-            return out("review", f"검토 필요 ({text}, {TAG})", f"{text} ({TAG})", d, s)
-        return out("clear", f"해당없음 ({text}, {TAG})", text, d, s)
-    if rel == "none" and not flow.get("review"):
-        return out("clear", f"해당없음 (하류 15km 경로에 {intake_name} 없음, {s_txt}, {TAG})",
-                   f"하류 15km 경로에 {intake_name} 없음", straight=s)
-    return unsure
+        return out("review", f"검토 필요 ({text}, {TAG})", f"{text} ({TAG})", d, s)
+    why = f"하류 {INTAKE_DOWN_M // 1000}km 이내 {intake_name} 없음"       # 하류가 아니거나 기준 밖
+    return out("clear", f"해당없음 ({why})", why, straight=s)
 
 
 def auto_hits(items) -> list[dict]:
-    """기준 유하거리(대상지 하류 15km / 대상지가 시설 하류 1km) 이내 후보, 가까운 순."""
-    limit = {"down": INTAKE_UP_M, "up": INTAKE_DOWN_M}
-    hits = [i for i in items if i.get("relation") in limit and i.get("flow_m") is not None
-            and i["flow_m"] <= limit[i["relation"]]]
+    """대상지 하류 15km(유하거리) 이내 후보, 가까운 순. 상류에 있는 시설은 보지 않는다."""
+    hits = [i for i in items if i.get("relation") == "down" and i.get("flow_m") is not None
+            and i["flow_m"] <= INTAKE_DOWN_M]
     return sorted(hits, key=lambda i: i["flow_m"])
 
 
 def judge_auto(flow) -> dict | None:
-    """재난안전데이터 취·정수장 후보에 의한 판정.
+    """재난안전데이터 취·정수장(취수장·정수장 구분 없음)에 의한 판정.
 
-    자료가 취수장·정수장을 구분하지 않고 2014년 취득분이라 '해당없음'(clear)은 내지 않는다.
+    시설 주소 필지 중심까지의 하류방향 유하거리만 본다. 직선거리는 쓰지 않는다.
+    하류에 후보가 없으면 위치 미확인·경로 확인 문구 없이 '해당없음'.
     후보 조회를 하지 않았으면 None → 기존 문구.
     """
     auto = (flow or {}).get("intake_auto") if usable(flow) else None
     if not auto:
         return None
 
-    def out(status, text, line, row, ox_text, item=None):
+    def out(status, text, line, row, item=None):
         return {"status": status, "text": text, "line": line, "row": row, "auto": True, "item": item,
-                "flow_m": item.get("flow_m") if item else None,
-                "straight_m": item.get("straight_m") if item else None, "name": ox_text}
+                "flow_m": item.get("flow_m") if item else None, "straight_m": None, "name": "취·정수장"}
 
     def place(i):
         return i["address"] + (" 인근" if i.get("approx") else "")
 
     if auto.get("error"):
-        return out("unknown", "확인 필요 (취·정수장 자료 조회 실패)", "취·정수장 위치 확인 필요",
-                   "확인 필요 (취·정수장 자료 조회 실패)", "취·정수장")
+        t = "확인 필요 (취·정수장 자료 조회 실패)"
+        return out("unknown", t, "취·정수장 유하거리 확인 필요", t)
     source = f"재난안전데이터 {auto.get('year') or ''}년 자료".replace(" 년", "")
-    hits = auto_hits(auto.get("items") or [])
+    items = auto.get("items") or []
+    hits = auto_hits(items)
     if hits:
         i = hits[0]
-        way = "하류방향" if i["relation"] == "down" else "대상지가 시설 하류,"
         more = f" 외 {len(hits) - 1}곳" if len(hits) > 1 else ""
-        dist = f"{way} 유하거리 {_km(i['flow_m'])}"
-        return out("review", f"검토 필요 (취·정수장 {place(i)}{more}, {dist}, 취수장 여부 확인 필요)",
-                   f"취·정수장({place(i)}{more}) {dist} (취수장 여부 확인 필요, {source}, {TAG})",
-                   f"{place(i)}{more} 취·정수장, {dist} (취수장 여부 확인 필요)", "취·정수장", i)
-    near = next(iter(auto.get("items") or []), None)
-    missing = len(auto.get("unlocated") or []) + (auto.get("errors") or 0)
-    if near:
-        s = f"직선거리 {_km(near['straight_m'])}"
-        label = "위치 확인분 중 최근접" if missing else "최근접"     # 위치를 못 찾은 시설이 더 가까울 수 있음
-        return out("unknown", f"확인 필요 ({label} 취·정수장 {place(near)} {s}, 취수장 위치·유하거리 확인 필요)",
-                   f"{label} 취·정수장({place(near)}) {s}, 취수장 위치 확인 필요",
-                   f"{label} 취·정수장 {s}({place(near)}), 취수장 여부 확인 필요", "취·정수장", near)
-    text = f"{source}에서 직선 15km 이내 취·정수장이 확인되지 않음" + (f"(위치 미확인 {missing}곳)" if missing else "")
-    return out("unknown", f"확인 필요 ({text})", f"{text}, 취수장 위치 확인 필요", f"확인 필요 ({text})", "취·정수장")
+        dist = f"하류방향 유하거리 {_km(i['flow_m'])}"
+        return out("review", f"검토 필요 (취·정수장 {place(i)}{more}, {dist}, {TAG})",
+                   f"취·정수장({place(i)}{more}) {dist} ({source}, {TAG})",
+                   f"{place(i)}{more} 취·정수장, {dist}", i)
+    why = f"하류 {INTAKE_DOWN_M // 1000}km 이내 취·정수장 없음"
+    t = f"해당없음 ({why})"
+    return out("clear", t, why, t)

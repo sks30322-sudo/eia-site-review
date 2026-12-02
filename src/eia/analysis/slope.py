@@ -2,8 +2,8 @@
 
 DEM 우선순위
   1) 정밀 DEM GeoTIFF (opts['dem_tif'])              → 10m×10m 격자 (골프장 규정 기준)
-  2) 수치지형도 등고선 shp (opts['contour_shp'])       → 선형 보간 10m×10m 격자
-  3) SRTM 1″(약 30m) 자동 다운로드                    → 참고값
+  2) 수치지형도 등고선 shp (opts['contour_shp'], 없으면 NAS 의 N3L_F0010000) → 선형 보간 10m×10m 격자
+  3) SRTM 1″(약 30m) 자동 다운로드                    → 참고값 (위 자료가 없거나 대상지를 덮지 못할 때)
 """
 from __future__ import annotations
 
@@ -118,9 +118,13 @@ def _elev_field(attrs: dict, prefer: str | None):
 
 
 def z_from_contours(path, bounds5186, field=None, cell=CELL, step=5.0):
+    """path: 등고선 shp 한 개 또는 목록(도엽·시도별 여러 파일)."""
     from scipy.interpolate import griddata
     box = shapely.box(*bounds5186)
-    feats = gisio.load_near(path, box, 300, None)
+    paths = [path] if isinstance(path, (str, bytes)) or hasattr(path, "__fspath__") else list(path)
+    feats = []
+    for p in paths:
+        feats += gisio.load_near(p, box, 300, None)
     if not feats:
         raise ValueError("등고선 자료가 대상지 범위를 포함하지 않음")
     fld = _elev_field(feats[0].attrs, field)
@@ -147,17 +151,29 @@ def z_from_contours(path, bounds5186, field=None, cell=CELL, step=5.0):
     return xs, ys, z
 
 
-def precise_grid(bounds5186, opts):
-    """정밀 DEM 경사 격자 (xs, ys, S) — 옵션 없으면 None."""
+def precise_source(opts) -> tuple[str, object] | None:
+    """쓸 수 있는 정밀 지형 자료: ('tif'|'contour', 경로 또는 목록). 직접 지정한 것이 우선, 다음은 NAS 수치지형도."""
     opts = opts or {}
     if opts.get("dem_tif"):
-        xs, ys, z = z_from_tif(opts["dem_tif"], bounds5186)
-        src = "정밀 DEM(GeoTIFF)"
-    elif opts.get("contour_shp"):
-        xs, ys, z = z_from_contours(opts["contour_shp"], bounds5186, opts.get("contour_field"))
-        src = "수치지형도 등고선 보간"
-    else:
+        return "tif", opts["dem_tif"]
+    if opts.get("contour_shp"):
+        return "contour", opts["contour_shp"]
+    auto = config.contour_files()
+    return ("contour", auto) if auto else None
+
+
+def precise_grid(bounds5186, opts):
+    """정밀 DEM 경사 격자 (xs, ys, S, 출처) — 쓸 자료가 없으면 None. 대상지를 덮지 못하면 예외."""
+    opts = opts or {}
+    srcinfo = precise_source(opts)
+    if srcinfo is None:
         return None
+    if srcinfo[0] == "tif":
+        xs, ys, z = z_from_tif(srcinfo[1], bounds5186)
+        src = "정밀 DEM(GeoTIFF)"
+    else:
+        xs, ys, z = z_from_contours(srcinfo[1], bounds5186, opts.get("contour_field"))
+        src = "수치지형도 등고선 보간"
     S = np.full_like(z, np.nan)
     S[1:-1, 1:-1] = horn(z, CELL, CELL)
     return xs, ys, S, src
@@ -176,7 +192,11 @@ def _stats(s: np.ndarray, base: dict) -> dict:
 def analyze(p5186, p4326=None, opts=None) -> dict:
     if p4326 is None:
         p4326 = gisio.reproject(p5186, gisio.WORK_CRS, "EPSG:4326")
-    pg = precise_grid(p5186.bounds, opts)
+    fallback = None
+    try:
+        pg = precise_grid(p5186.bounds, opts)
+    except Exception as e:                       # 자료가 대상지를 덮지 못하거나 읽기 실패 → SRTM
+        pg, fallback = None, f"수치지형도 DEM 불가({str(e)[:60]}) → SRTM"
     if pg is not None:
         xs, ys, S, src = pg
         X, Y = np.meshgrid(xs, ys)
@@ -192,4 +212,7 @@ def analyze(p5186, p4326=None, opts=None) -> dict:
     s = S[m]
     if s.size == 0:
         return {"error": "대상지 내 DEM 셀 없음(면적이 너무 작음)"}
-    return _stats(s, {"dem": "SRTM 1″(약 30m)", "reference_only": True})
+    base = {"dem": "SRTM 1″(약 30m)", "reference_only": True}
+    if fallback:
+        base["dem_note"] = fallback
+    return _stats(s, base)

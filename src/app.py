@@ -62,24 +62,19 @@ def intake_candidates(auto):
         st.warning("취·정수장 자료를 조회하지 못했습니다: " + auto["error"])
         return
     items = auto.get("items") or []
-    st.markdown(f"**취·정수장 후보 (재난안전데이터 {auto.get('year', '')}년 자료):** 직선 15km 이내 {len(items)}곳, "
-                f"기준 유하거리 이내 {len(auto_hits(items))}곳")
-    st.caption("이 자료는 **취수장과 정수장을 구분하지 않고** 시설명이 없습니다. 위치는 주소를 좌표로 바꾼 것이라 "
-               "실제 취수 지점과 다를 수 있습니다. 그래서 자동 결과만으로는 '해당없음'을 쓰지 않습니다.")
+    st.markdown(f"**취·정수장 후보 (재난안전데이터 {auto.get('year', '')}년 자료):** 주변 {len(items)}곳 조회, "
+                f"대상지 하류 15km(유하거리) 이내 {len(auto_hits(items))}곳")
+    st.caption("취수장과 정수장을 **구분하지 않고** 모두 '취·정수장'으로 봅니다. 같은 수계에서 대상지 **하류**에 있는 시설만 "
+               "대상지 경계에서 **시설 주소 지적 필지의 중심**까지 하천중심선을 따라 잰 유하거리로 판정합니다. 직선거리는 쓰지 않습니다.")
     if auto.get("stale"):
         st.warning("API 를 갱신하지 못해 이 PC에 저장된 이전 목록을 사용했습니다.")
-    missing = list(auto.get("unlocated") or [])
-    if missing or auto.get("errors"):
-        st.warning(f"주변 시·군·구 주소 중 위치를 확인하지 못한 시설 {len(missing)}곳 — 직접 확인하세요: "
-                   + ", ".join(missing[:8]) + (" …" if len(missing) > 8 else "")
-                   + (f" (일시 오류 {auto['errors']}건은 다시 분석하면 재시도합니다)" if auto.get("errors") else ""))
     if not items:
         return
-    rel = {"down": "대상지 하류", "up": "대상지가 시설 하류", "none": "하류 경로에 없음", "unknown": "확인 불가"}
-    st.dataframe([{"주소": i["address"], "직선거리(km)": round(i["straight_m"] / 1000, 1),
+    rel = {"down": "대상지 하류", "up": "대상지 상류(제외)", "none": "하류 경로에 없음", "unknown": "확인 불가"}
+    st.dataframe([{"주소": i["address"],
                    "경로와의 관계": rel.get(i.get("relation"), "-"),
                    "유하거리(km)": None if i.get("flow_m") is None else round(i["flow_m"] / 1000, 1),
-                   "위치": "리·동 근사" if i.get("approx") else "번지"} for i in items],
+                   "위치": "근사(필지 확인 불가)" if i.get("approx") else "필지 중심"} for i in items],
                  use_container_width=True, hide_index=True)
     p = pj()
     st.caption("지정하면 **그 시설 하나만** 취수장으로 보고 판정합니다(다른 후보는 판정에서 빠짐). "
@@ -119,11 +114,10 @@ def flow_panel(fl):
         st.markdown("**상수원보호구역:** 추적한 하류 경로에서 만나지 않음")
     it = fl.get("intake")
     if it:
-        rel = {"down": "대상지 하류에 있음", "up": "대상지가 취수장 하류에 있음", "none": "하류 경로에 없음",
-               "far": "직선거리가 탐색 범위 밖", "unknown": "경로 확인 불가", "error": "위치를 찾지 못함"}
-        dist = f", 유하거리 {it['flow_m'] / 1000:.1f}km" if it.get("flow_m") is not None else ""
-        near = f", 직선거리 {it['straight_m'] / 1000:.1f}km" if it.get("straight_m") is not None else ""
-        st.markdown(f"**취수장:** {rel.get(it.get('relation'), '-')}{dist}{near}"
+        rel = {"down": "대상지 하류에 있음", "up": "대상지 상류에 있음(제외)", "none": "하류 경로에 없음",
+               "far": "탐색 범위 밖", "unknown": "경로 확인 불가", "error": "위치를 찾지 못함"}
+        dist = f", 유하거리 {it['flow_m'] / 1000:.1f}km" if it.get("relation") == "down" and it.get("flow_m") is not None else ""
+        st.markdown(f"**취수장:** {rel.get(it.get('relation'), '-')}{dist}"
                     + (f" ({it['error']})" if it.get("error") else ""))
     if fl.get("intake_auto"):
         intake_candidates(fl["intake_auto"])
@@ -444,7 +438,19 @@ with tabs[0]:
     with c2:
         area_input(P)
         st.caption(f"약 {(P.area_m2 or 0) * 0.3025:,.0f}평")
-        P.zoning = st.text_input("용도지역", P.zoning, placeholder="보전관리지역")
+        z1, z2 = st.columns([3, 1], vertical_alignment="bottom")
+        typed = z1.text_input("용도지역", P.zoning, placeholder="V-World 에서 불러오기 또는 직접 입력")
+        if typed != P.zoning:
+            P.zoning = typed
+            P.manual["zoning_auto"] = False                  # 직접 고친 값은 분석 때 덮어쓰지 않음
+        if z2.button("V-World 조회", disabled=not P.parcel, use_container_width=True, key="zoning_lookup"):
+            from eia.pipeline import fill_zoning
+            msg = fill_zoning(P, force=True)
+            if msg:
+                st.warning(msg)
+            else:
+                save("용도지역 조회")
+                st.rerun()
         P.date = st.text_input("작성년월", P.date or dt.date.today().strftime("%Y. %m"))
         if st.button("저장", key="save_site"):
             save("저장됨")
@@ -752,8 +758,15 @@ with tabs[4]:
             st.warning("지도 없음: " + ", ".join(missing))
         pdf_too = st.checkbox("한글로 PDF 변환해 미리보기 (한컴오피스 필요, 약 30초)", value=False)
         if st.button("▶ hwpx 생성", type="primary"):
-            with st.spinner("hwpx 작성 중…"):
-                res = pipeline.build_hwpx(P)
+            from eia.hwpx.builder import OutputLocked
+            res = None
+            try:
+                with st.spinner("hwpx 작성 중…"):
+                    res = pipeline.build_hwpx(P)
+            except OutputLocked as e:
+                st.error(str(e))
+            if res is None:
+                st.stop()
             save()
             st.session_state["build_res"] = res
             if pdf_too:

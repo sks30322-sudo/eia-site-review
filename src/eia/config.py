@@ -245,6 +245,14 @@ def lake_files() -> list[str]:
     return gis_files(layer("lake")["globs"])
 
 
+def contour_files() -> list[str]:
+    """NAS 의 수치지형도 등고선(N3L_F0010000) shp. 없으면 빈 목록."""
+    try:
+        return gis_files(layer("contour")["globs"])
+    except KeyError:
+        return []
+
+
 def stream_files() -> list[str]:
     return gis_files(layer("stream_line")["globs"])
 
@@ -381,6 +389,10 @@ def diagnostics() -> list[tuple[str, bool, str]]:
     out.append(("저수지 유효저수량(CSV)", True,
                 os.path.basename(sorted(spec)[-1]) if spec else
                 "시설제원 CSV 없음 → 유효저수량은 '확인 필요'. NAS 하천관련\\저수지 폴더에 넣으세요"))
+    topo = contour_files()
+    out.append(("수치지형도 등고선(경사분석)", True,           # 없어도 동작: SRTM 30m 참고값
+                f"N3L_F0010000 {len(topo)}개 → 10m×10m DEM 으로 경사 분석" if topo else
+                "N3L_F0010000(등고선) shp 없음 → 경사는 SRTM 30m 참고값. NAS 지형도 폴더에 넣으면 10m×10m 로 분석"))
     streams = stream_files()
     out.append(("하천중심선(유하거리)", True,
                 f"N3L_E0020000 {len(streams)}개" if streams else

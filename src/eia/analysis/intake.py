@@ -27,7 +27,7 @@ SEARCH_M = 15000.0                      # 기준(상류 15km). 유하거리는 �
 DISTRICT_MARGIN_M = 2000.0              # 시·군·구를 고를 때의 여유 (근사 위치 대비)
 PAGE_SIZE = 1000
 CACHE_DAYS = 30
-GEOCODE_RULE = 1                        # 주소 정리 규칙을 바꾸면 올린다
+GEOCODE_RULE = 2                        # 주소 정리 규칙을 바꾸면 올린다
 SOURCE = "재난안전데이터공유플랫폼 취정수장"
 
 # 전화 지역번호 → 시도 (시도명이 없는 주소의 동명 시·군·읍면 구분용)
@@ -204,8 +204,26 @@ def _geocode(query: str):
     raise LookupFailed(query)
 
 
+def _parcel_center(lon: float, lat: float):
+    """좌표가 든 연속지적 필지의 중심 (경도, 위도). 필지가 없으면 None, 조회 오류는 LookupFailed."""
+    from shapely.geometry import shape
+    for k in range(3):
+        try:
+            feats = vworld.get_features("LP_PA_CBND_BUBUN", f"POINT({lon} {lat})", size=10)
+            break
+        except Exception:
+            time.sleep(1.0 * (k + 1))
+    else:
+        raise LookupFailed(f"{lon},{lat}")
+    if not feats:
+        return None
+    c = shape(feats[0]["geometry"]).centroid
+    return c.x, c.y
+
+
 def locate(address: str, tel: str = ""):
-    """주소 → (경도, 위도, 근사 여부). 찾지 못하면 None."""
+    """주소 → (경도, 위도, 근사 여부). 좌표는 그 주소 지적 필지의 중심.
+    필지를 못 찾았거나 같은 리·동의 다른 번지로 대신한 경우 근사 여부가 True. 위치를 못 찾으면 None."""
     sido = sido_from_tel(tel)
     queries = []
     for a in filter(None, (clean_address(address), paren_parcel(address))):
@@ -213,7 +231,8 @@ def locate(address: str, tel: str = ""):
     for q in queries:
         p = _geocode(q)
         if p:
-            return p[0], p[1], False
+            c = _parcel_center(*p)
+            return (c[0], c[1], False) if c else (p[0], p[1], True)
     for q in queries:                                   # 같은 리·동의 다른 번지로 근사
         m = re.match(r"(.*?[가-힣]+?)\d*(리|동|가)(?=\s|\d|$|산)", q)
         if not m:
@@ -222,7 +241,8 @@ def locate(address: str, tel: str = ""):
         for lot in ("1", "100", "산1"):
             p = _geocode(f"{village} {lot}")
             if p:
-                return p[0], p[1], True
+                c = _parcel_center(*p) or p
+                return c[0], c[1], True
     return None
 
 

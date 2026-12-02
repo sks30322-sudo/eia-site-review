@@ -201,6 +201,17 @@ def dist_phrase(e: dict | None, near_label="이격") -> str:
     return f"최근접 {km(e['dist_m'])} {near_label}"
 
 
+def zone_row(ws: dict | None, zj: dict | None) -> str:
+    """종합표 상수원보호구역 칸. 같은 수계 하류의 유하거리만 쓰고 직선거리는 쓰지 않는다."""
+    if ws and ws.get("inside"):
+        return dist_phrase(ws)
+    if zj:
+        return zj["text"]
+    if not ws or ws.get("error"):
+        return "자료 확인 필요"
+    return f"반경 {ws['radius_m'] / 1000:.0f}km 내 없음" if ws.get("dist_m") is None else "유하거리 확인 필요"
+
+
 def heritage_txt(e: dict | None) -> str:
     """V-World 국가유산보호도(LT_C_UO301) 결과 → 문화재보호구역 문구."""
     if not e or e.get("error"):
@@ -361,8 +372,7 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
         if lake_state(300) != "clear":
             body.append("․ " + lake_line(res, lake, lake_state(300)))
         box.append({"head": "○ 하천·호소 수변지역(300m 이내) 여부", "body": body + ["  - 유출수 처리대책 등 수질보전방안 수립 필요"]})
-    ws_10 = ws and ws.get("dist_m") is not None and ws["dist_m"] <= 10000
-    zone_hit = zj["status"] != "clear" if zj else bool(ws_10)
+    zone_hit = bool(zj) and zj["status"] != "clear"       # 직선거리만으로는 문구를 만들지 않음
     if auto:
         intake_hit = auto["status"] == "review"       # 후보가 기준 이내일 때만 요약 상자에 올림
     else:
@@ -370,7 +380,7 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
     if zone_hit or special_in or intake_hit:
         body = []
         if zone_hit:
-            body.append("․ " + (zj["line"] if zj else f"상수원보호구역({ws.get('name')}) 직선거리 {km(ws['dist_m'])}"))
+            body.append("․ " + (zj["line"] if zj else f"상수원보호구역({ws.get('name')}) 유하거리 확인 필요"))
         if intake_hit:
             body.append("․ " + (ij["line"] if ij else f"{intake_name} 직선거리 {km(intake_m)}"))
         if special_in:
@@ -400,10 +410,9 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
         dict(prow("산림유전자원보호구역", ["forest_gene"]), optional=True),
         dict(prow("겨울철조류동시센서스", ["census"]), optional=True),     # 육상태양광 양식
         dict(prow("겨울철새도래지", ["migratory"]), optional=True),
-        {"label": "상수원보호구역", "ox": _ox(bool(ws and ws.get("inside"))),
-         "text": dist_phrase(ws) + (" (직선거리)" if ws and ws.get("dist_m") else "")
-                 + (f", 하류 유하거리 {km(zj['flow_m'])}" if zj and zj.get("flow_m") else "")},
-        {"label": "취수장", "ox": "-" if intake_m_shown is None else _ox(intake_m_shown == 0),
+        {"label": "상수원보호구역", "ox": _ox(bool(ws and ws.get("inside"))), "text": zone_row(ws, zj)},
+        {"label": "취수장", "ox": ("X" if auto["status"] == "clear" else "-") if auto
+         else "-" if intake_m_shown is None else _ox(intake_m_shown == 0),
          "text": auto["row"] if auto else
                  P["intake_unknown"] if intake_m_shown is None else f"최근접 {sep(intake_m_shown)}({intake_name})"
                  + (f", 유하거리 {km(ij['flow_m'])}" if ij and ij.get("flow_m") is not None else "")},
@@ -476,10 +485,10 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
     # ---------------------------------------------------- ③ 상수원·하천
     if zj:
         ws_txt = zj["text"]
-    elif ws and ws.get("dist_m") is not None and ws["dist_m"] <= 10000:
-        ws_txt = f"검토 필요 ({ws.get('name')} 직선거리 {km(ws['dist_m'])}, 유하거리 확인 필요)"
+    elif ws and not ws.get("error") and ws.get("dist_m") is None:
+        ws_txt = f"해당없음 (반경 {ws['radius_m'] / 1000:.0f}km 내 상수원보호구역 없음)"
     else:
-        ws_txt = f"해당없음 ({dist_phrase(ws)})"
+        ws_txt = "확인 필요 (하천중심선 유하거리 미산정)"
     if ij:
         in_txt = ij["text"]
     elif intake_m is None:
@@ -514,7 +523,7 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
               "∘ 해당" if _near(pro.get("riparian"), 300) or (pro.get("riparian") or {}).get("inside") else "∘ 해당없음"],
         "8": [f"∘ {cross[0]['name']} 통과, 산줄기 보전방안 검토 필요" if cross else "∘ 해당없음"],
     }
-    states = [zj["status"] if zj else ("review" if ws_10 else None),
+    states = [zj["status"] if zj else ("unknown" if ws and not ws.get("error") and ws.get("dist_m") is not None else None),
               ij["status"] if ij else ("review" if intake_m is not None and intake_m <= 15000 else None)]
     if "review" in states or special_in:
         rule1_txt = "∘ 검토 필요(유하거리 확인)"
@@ -598,8 +607,6 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
     if zj:
         if zj["status"] != "clear":
             water.append(" ․ " + zj["line"])
-    elif ws_10:
-        water.append(f" ․ 상수원보호구역({ws.get('name')}) 직선거리 {km(ws['dist_m'])}, 유하거리 확인 필요")
     if ij and ij["status"] != "clear":
         water.append(" ․ " + ij["line"])
     for x in wnear:
