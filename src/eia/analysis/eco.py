@@ -11,6 +11,9 @@ import hashlib
 import os
 import pickle
 import re
+import socket
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -61,14 +64,35 @@ def _parse(xml: bytes):
     return out
 
 
+TIMEOUT = 45                 # 초. 정상 응답은 수 초 이내
+DOWN_HOLD = 30 * 60          # 서버 장애(5xx·시간 초과) 판정 후 이 시간 동안은 바로 shp로 대체
+_down: tuple[float, str] | None = None   # (판정 시각, 사유)
+
+
+class ApiDown(RuntimeError):
+    """원본 서버 무응답(504 등) — 재시도하지 않고 shp로 넘어간다."""
+
+
+def _check_down():
+    if _down and time.monotonic() - _down[0] < DOWN_HOLD:
+        raise ApiDown(f"생태자연도 API 서버 응답 없음 (최근 판정, shp 사용): {_down[1]}")
+
+
+def _mark_down(reason: str):
+    global _down
+    _down = (time.monotonic(), reason)
+    raise ApiDown(config.mask(f"생태자연도 API 서버 응답 없음: {reason}"))
+
+
 def _request(bbox, grade):
+    _check_down()
     ep, key = _api()
     q = dict(typeName=TYPE, bbox=",".join(f"{v:.1f}" for v in bbox), maxFeatures=str(MAXF), eczmGr=grade)
     url = f"{ep}/{WFS_OP}?serviceKey={urllib.parse.quote(key)}&" + urllib.parse.urlencode(q)
     last = None
-    for _ in range(3):
+    for _ in range(2):
         try:
-            with urllib.request.urlopen(url, timeout=120) as r:
+            with urllib.request.urlopen(url, timeout=TIMEOUT) as r:
                 data = r.read()
             if b"FeatureCollection" not in data[:600]:
                 msg = re.sub(rb"\s+", b" ", data[:300]).decode("utf-8", "replace")
@@ -76,6 +100,16 @@ def _request(bbox, grade):
             return _parse(data)
         except RuntimeError:
             raise
+        except urllib.error.HTTPError as e:
+            if e.code >= 500:                         # 502·503·504: 서버 장애 → 재시도 무의미
+                _mark_down(f"HTTP {e.code} {e.reason}")
+            raise RuntimeError(config.mask(f"생태자연도 API 오류: HTTP {e.code} {e.reason}"))
+        except (TimeoutError, socket.timeout) as e:
+            _mark_down(f"응답 시간 초과({TIMEOUT}초)")
+        except urllib.error.URLError as e:
+            if isinstance(e.reason, (TimeoutError, socket.timeout)):
+                _mark_down(f"응답 시간 초과({TIMEOUT}초)")
+            last = e
         except Exception as e:
             last = e
     raise RuntimeError(config.mask(f"생태자연도 API 연결 실패: {last}"))

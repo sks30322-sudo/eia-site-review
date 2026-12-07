@@ -71,7 +71,7 @@ def shp_bounds(path: str):
     return struct.unpack("<4d", h[36:68])
 
 
-INDEX_MIN_BYTES = 500_000_000     # 이보다 큰 shp 는 레코드 범위 색인을 PC에 저장해 두고 쓴다
+INDEX_MIN_BYTES = 100_000_000     # 이보다 큰 선·면 shp 는 레코드 범위 색인을 PC에 저장해 두고 쓴다 (NAS 임의 읽기가 느림)
 
 
 def build_record_bounds(path: str, block: int = 32 * 1024 * 1024):
@@ -121,11 +121,17 @@ def record_bounds(path: str):
     return out
 
 
+@lru_cache(maxsize=None)
+def _shape_type(path: str) -> int:
+    with open(path, "rb") as f:
+        return struct.unpack("<i", f.read(36)[32:36])[0]
+
+
 def scan_bbox(path: str, bbox) -> list[int]:
     """shx 오프셋으로 레코드 bbox만 읽어 교차 후보 인덱스 반환."""
     minx, miny, maxx, maxy = bbox
     base = path[:-4]
-    if os.path.getsize(base + ".shp") >= INDEX_MIN_BYTES:
+    if os.path.getsize(base + ".shp") >= INDEX_MIN_BYTES and _shape_type(path) not in (1, 11, 21, 8, 18, 28):
         bb = record_bounds(path)
         hit = (bb[:, 2] >= minx) & (bb[:, 0] <= maxx) & (bb[:, 3] >= miny) & (bb[:, 1] <= maxy)
         return np.flatnonzero(hit).tolist()
