@@ -226,16 +226,21 @@ def map_loc(ctx: Ctx, st: dict, cv: MapCanvas):
 # ------------------------------------------------------------------ 생태자연도
 def map_eco(ctx: Ctx, st: dict, cv: MapCanvas):
     from ..analysis import eco as eco_mod
-    col = {"1": "#004d1a", "2": "#6fd152", "3": "#ffffff"}
+    import matplotlib as mpl
+    col = {"1": "#004d1a", "2": "#6fd152", "3": "#ffffff", "9": "#ff8c00"}   # 9 = 별도관리지역(주황 빗금)
     grp = eco_mod.load_grades(ctx.p5186, _radius(cv, ctx))
     for k in ("3", "2", "1"):
-        if not grp[k]:
+        if not grp.get(k):
             continue
         u = to_web(unary_union([g.buffer(0) for g in grp[k]]))
         cv.draw(u, facecolor=col[k], edgecolor="#222222", linewidth=1.0, alpha=0.92 if k != "3" else 0.0, zorder=5)
+    if grp.get("9"):
+        mpl.rcParams["hatch.linewidth"] = 1.6        # 저장 시점에 읽히므로 지도마다 다시 지정
+        u = to_web(unary_union([g.buffer(0) for g in grp["9"]]))
+        cv.draw(u, facecolor="none", edgecolor=col["9"], hatch="///", linewidth=1.6, zorder=6)
     draw_parcel(cv, ctx.pweb, fill_alpha=0.10)
     h = [Patch(fc=col["1"], ec="black", label="1등급"), Patch(fc=col["2"], ec="black", label="2등급"),
-         Patch(fc="white", ec="black", label="3등급"), Patch(fc="#ffaa00", ec="black", label="별도관리지역"),
+         Patch(fc="white", ec="black", label="3등급"), Patch(fc="white", ec=col["9"], hatch="///", lw=1.6, label="별도관리지역"),
          Patch(fc=(1, 0, 0, 0.1), ec="#e60000", lw=2, label="대상지")]
     leg = cv.decorate(legend=h, legend_title="생태자연도",
                       legend_kw=dict(fontsize=13, title_fontsize=14, framealpha=1.0, edgecolor="black",

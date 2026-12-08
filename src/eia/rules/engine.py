@@ -329,6 +329,9 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
     eco_txt = f"2등급 {pct(e2)}, 3등급(등급 미부여지 포함) {pct(e3)}"
     if e1 > 0:
         eco_txt = f"1등급 {pct(e1)}, " + eco_txt
+    e9 = eco.get("special_pct") or 0
+    if e9 > 0:
+        eco_txt += f", 별도관리지역 {pct(e9)}"
     if cross:
         c0 = cross[0]
         ridge_txt = f"{josa(c0['name'])} 대상지를 통과(약 {c0['cross_m']:,}m)"
@@ -352,6 +355,10 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
             "body": [f"․ 생태자연도 {eco_txt}, 현존식생 및 식생보전등급은 추후 정밀 조사 필요",
                      f"  - 경사도 20도 이상 지역({pct(g20) if g20 is not None else '확인 필요'}{', 참고값' if ref_only else ''})은 "
                      "식생보전등급 3등급 이상 지역과 중첩 분석하여 보전방안 강구 필요"]}]
+    if e9 > 0:
+        box.append({"head": "○ 생태자연도 별도관리지역 저촉 여부",
+                    "body": [f"․ 대상지의 {pct(e9)}가 생태자연도 별도관리지역(자연공원 등 다른 법률에 따른 보전지역)에 해당",
+                             "  - 관계 법률에 따른 행위제한 확인 및 관계기관 협의, 원형보전 검토 필요"]})
     if g25 is not None:
         box.append({"head": P["box_slope25_head"],
                     "body": [f"․ 대상지 : 25° 이상인 지역 {pct(g25)} ({slope_ref})",
@@ -599,6 +606,9 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
         if fpro.get("inside"):
             policy.append(f" ․ 대상지 내에 산림보호구역({fpro.get('name') or '-'})이 위치함")
     nature = [f" ․ 생태자연도 {eco_txt}이며, 현존식생 및 식생보전등급 현황은 추후 정밀 조사 필요"]
+    if e9 > 0:
+        nature.append(f"  ⇒ 별도관리지역 {pct(e9)} 포함으로 관계 법률(자연공원법 등)에 따른 행위제한 확인 및 "
+                      "관계기관 협의, 원형보전 검토 필요")
     if g20 is not None:
         nature.append(f"  ⇒ 급경사지(20도 이상) {pct(g20)}{'(참고값)' if ref_only else ''}로 "
                       "식생보전 3등급 중첩 지역 및 능선축 보전방안 검토 필요")

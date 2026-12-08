@@ -1,8 +1,10 @@
 """생태자연도 등급 비율.
 
 1순위: 국립생태원 생태자연도 WFS API (공공데이터포털, EcologyzmpService/wfs/getEcologyzmpWFS, EPSG:5186)
-       1·2등급만 조회하고 나머지는 '3등급(등급 미부여지 포함)'으로 계산한다.
-2순위: NAS/보조 폴더의 시도별 생태자연도 shp (API 실패 시). 9(미부여지)는 3등급으로 간주.
+       1·2등급과 별도관리지역(9)을 조회하고 나머지는 '3등급(등급 미부여지 포함)'으로 계산한다.
+2순위: NAS/보조 폴더의 시도별 생태자연도 shp (API 실패 시).
+eczmGr 코드: 1·2·3등급, 9=별도관리지역(국립공원·보호구역 등 타 법률 보전지역, 평가 속성 없음).
+  계룡산·태안해안 국립공원 내부가 9로 들어 있는 것으로 확인(2026-12).
 """
 from __future__ import annotations
 
@@ -130,13 +132,23 @@ def _fetch(bbox, grade, depth=0, acc=None):
     return acc
 
 
-def api_grades(bbox5186, grades=("1", "2")) -> dict[str, list]:
-    """{'1':[geom..], '2':[..]} — 일 단위 캐시."""
+def api_grades(bbox5186, grades=("1", "2", "9")) -> dict[str, list]:
+    """{'1':[geom..], '2':[..], '9':[..]} — 일 단위 캐시.
+    별도관리지역(9)은 API가 이 코드를 지원하지 않을 수 있어 일반 오류면 빈 목록으로 둔다."""
     key = hashlib.md5(f"{bbox5186}{grades}{dt.date.today()}".encode()).hexdigest()[:16]
     cache = config.cache_dir("eco") / f"{key}.pkl"
     if cache.exists():
         return pickle.loads(cache.read_bytes())
-    out = {g: list(_fetch(tuple(bbox5186), g).values()) for g in grades}
+    out = {}
+    for g in grades:
+        try:
+            out[g] = list(_fetch(tuple(bbox5186), g).values())
+        except ApiDown:
+            raise
+        except RuntimeError:
+            if g != "9":
+                raise
+            out[g] = []
     cache.write_bytes(pickle.dumps(out))
     return out
 
@@ -171,10 +183,10 @@ def load_grades(p5186, radius: float):
     """지도용 등급별 피처 {'1':[..],'2':[..],'3':[..]}."""
     try:
         g = api_grades(p5186.buffer(radius).bounds)
-        return {"1": g["1"], "2": g["2"], "3": []}
+        return {"1": g["1"], "2": g["2"], "3": [], "9": g.get("9", [])}
     except Exception:
         grp, _ = _shp_grades(p5186, radius)
-        return {"1": grp["1"], "2": grp["2"], "3": grp["3"] + grp["9"]}
+        return grp
 
 
 def analyze(p5186, p4326=None) -> dict:
@@ -186,12 +198,12 @@ def analyze(p5186, p4326=None) -> dict:
 
     try:
         g = api_grades(box(*p5186.bounds).buffer(10).bounds)
-        g1, g2 = share(g["1"]), share(g["2"])
+        g1, g2, g9 = share(g["1"]), share(g["2"]), share(g.get("9", []))
         return {
             "grade1_pct": round(g1, 1), "grade2_pct": round(g2, 1),
-            "grade3_pct": None, "grade9_pct": None, "uncovered_pct": None,
-            "grade3_incl_pct": round(max(100 - g1 - g2, 0), 1),
-            "special_pct": None,
+            "grade3_pct": None, "grade9_pct": round(g9, 1), "uncovered_pct": None,
+            "grade3_incl_pct": round(max(100 - g1 - g2 - g9, 0), 1),
+            "special_pct": round(g9, 1),
             "sources": [f"국립생태원 생태자연도 API (조회 {dt.date.today():%Y-%m-%d})"],
         }
     except Exception as e:
@@ -203,8 +215,8 @@ def analyze(p5186, p4326=None) -> dict:
         "grade1_pct": round(areas["1"], 1), "grade2_pct": round(areas["2"], 1),
         "grade3_pct": round(areas["3"], 1), "grade9_pct": round(areas["9"], 1),
         "uncovered_pct": round(max(100 - covered, 0), 1),
-        "grade3_incl_pct": round(areas["3"] + areas["9"] + max(100 - covered, 0), 1),
-        "special_pct": None,
+        "grade3_incl_pct": round(areas["3"] + max(100 - covered, 0), 1),
+        "special_pct": round(areas["9"], 1),
         "sources": sources,
         "warning": f"API 실패로 shp 사용: {api_err[:150]}",
     }
