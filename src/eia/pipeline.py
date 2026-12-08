@@ -56,6 +56,12 @@ def run_maps(pj: Project, keys=None, progress=None):
     ctx = Ctx(pj.geom, pj.analysis, pj.map_dir, pj.manual)
     r = maps.render_all(ctx, pj.map_settings, keys or maps.maps_for(pj.project_type), progress)
     pj.maps.update(r["paths"])
+    pj.map_style.update({k: maps.MAP_STYLE for k in r["paths"]})
+    r["notes"] = {}
+    if "eco" in r["paths"]:
+        from .analysis import eco
+        if eco.last_map_source.startswith("NAS"):
+            r["notes"]["eco"] = "생태자연도 API 서버가 응답하지 않아 NAS 자료로 그렸습니다. " + eco.last_map_source[7:][:120]
     if "water" in r["paths"] and isinstance((pj.analysis or {}).get("water"), dict):
         pj.analysis["water"].pop("map_stale", None)
     return r
@@ -85,11 +91,27 @@ def build_hwpx(pj: Project, out=None):
                          + config.mask(err))
         else:
             wat.pop("map_stale", None)
+    old = stale_maps(pj)
+    if old:                                       # 이전 버전 방식으로 그린 도면은 다시 그린다
+        try:
+            errs = run_maps(pj, keys=old)["errors"]
+        except Exception as e:
+            errs = {k: str(e) for k in old}
+        for k, e in errs.items():
+            notes.append(f"{maps.MAP_TITLES.get(k, k)} 도면을 새 방식으로 다시 그리지 못해 이전 도면을 넣었습니다: "
+                         + config.mask(str(e))[:120])
     needed = {k: pj.maps.get(k) for k in maps.maps_for(pj.project_type)}       # 유형에 필요한 지도만
     res = build(config.template_path(pj.project_type), pj.content, needed, out or pj.hwpx_path, pj.project_type)
     res["warnings"] = notes + res["warnings"]
     wat.pop("reservoir_corrected", None)          # 보정된 문구로 새 hwpx를 만들었으므로 안내 종료
     return res
+
+
+def stale_maps(pj: Project) -> list[str]:
+    """이전 버전 방식으로 그린(또는 그린 방식 기록이 없는) 도면."""
+    import os
+    return [k for k in maps.maps_for(pj.project_type)
+            if pj.maps.get(k) and os.path.exists(pj.maps[k]) and (pj.map_style or {}).get(k, 0) < maps.MAP_STYLE]
 
 
 def missing_maps(pj: Project) -> list[str]:

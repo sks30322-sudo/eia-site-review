@@ -28,6 +28,7 @@ class Project:
     manual: dict = field(default_factory=dict)  # intake_dist_m, intake_name, heritage …
     map_settings: dict = field(default_factory=dict)
     maps: dict = field(default_factory=dict)    # key → jpg 경로
+    map_style: dict = field(default_factory=dict)  # key → 그린 때의 도면 양식 번호(maps.MAP_STYLE)
     content: dict | None = None                 # 편집된 문구
     updated: str = ""
 

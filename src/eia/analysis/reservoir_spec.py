@@ -16,7 +16,7 @@ from functools import lru_cache
 
 from .. import config, gisio, vworld
 
-AREA_RATIO = (0.5, 1.5)
+AREA_RATIO = (0.4, 2.5)      # 수치지형도 수면은 상류 습지·수로까지 그려져 만수면적보다 큰 경우가 많음
 SUFFIX = re.compile(r"(저수지|소류지|방죽|호수|저수|지|제|못|호)$")
 
 
@@ -56,6 +56,16 @@ def _num(v) -> float:
         return 0.0
 
 
+def province(s: str) -> set[str]:
+    """시·도 이름 → 약칭 집합. '전라남도'·'전남광주통합특별시'(2026 통합)·'전북특별자치도' 등을 같은 키로."""
+    s = (s or "").strip()
+    if "통합" in s and len(s) >= 4:
+        return {s[:2], s[2:4]}
+    if len(s) >= 3 and s[1] in "라상청":
+        return {s[0] + s[2]}
+    return {s[:2]}
+
+
 def _compact(s) -> str:
     return re.sub(r"\s+|\(.*?\)", "", s or "")
 
@@ -79,7 +89,7 @@ def match(shape_name: str, area_m2: float, parcel_addr: str, table=None) -> dict
     hits = []
     for r in (rows() if table is None else table):
         loc = str(r.get("소재지", "")).split()
-        if len(loc) < 3 or loc[0][:2] != where[0][:2]:
+        if len(loc) < 3 or not province(loc[0]) & province(where[0]):
             continue
         common = set(loc[1:]) & set(where[1:])
         city = {t for t in common if t.endswith(("시", "군", "구"))}

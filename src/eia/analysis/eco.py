@@ -1,5 +1,8 @@
 """생태자연도 등급 비율.
 
+사용 원칙(사용자 지시 12-08): API를 최우선으로 쓰고, NAS shp는 API 서버가 응답하지 않을 때(5xx·시간 초과·
+연결 실패)나 API 키 파일이 없을 때만 쓴다. API가 오류 내용을 답하면 shp로 몰래 바꾸지 않고 오류를 알린다.
+
 1순위: 국립생태원 생태자연도 WFS API (공공데이터포털, EcologyzmpService/wfs/getEcologyzmpWFS, EPSG:5186)
        1·2등급과 별도관리지역(9)을 조회하고 나머지는 '3등급(등급 미부여지 포함)'으로 계산한다.
 2순위: NAS/보조 폴더의 시도별 생태자연도 shp (API 실패 시).
@@ -67,12 +70,13 @@ def _parse(xml: bytes):
 
 
 TIMEOUT = 45                 # 초. 정상 응답은 수 초 이내
-DOWN_HOLD = 30 * 60          # 서버 장애(5xx·시간 초과) 판정 후 이 시간 동안은 바로 shp로 대체
+DOWN_HOLD = 5 * 60           # 서버 무응답 판정 후 이 시간 동안은 바로 shp로 대체
+RETRY_WAIT = 2               # 5xx·연결 실패 때 한 번 더 묻기 전 대기(초). 시간 초과는 다시 묻지 않음
 _down: tuple[float, str] | None = None   # (판정 시각, 사유)
 
 
 class ApiDown(RuntimeError):
-    """원본 서버 무응답(504 등) — 재시도하지 않고 shp로 넘어간다."""
+    """API 서버 무응답(5xx·시간 초과·연결 실패) 또는 키 없음 — 이때만 shp로 넘어간다."""
 
 
 def _check_down():
@@ -88,33 +92,38 @@ def _mark_down(reason: str):
 
 def _request(bbox, grade):
     _check_down()
-    ep, key = _api()
+    try:
+        ep, key = _api()
+    except Exception as e:                            # 키 파일 없음 → API를 쓸 수 없음
+        raise ApiDown(config.mask(f"생태자연도 API 키 없음: {e}"))
     q = dict(typeName=TYPE, bbox=",".join(f"{v:.1f}" for v in bbox), maxFeatures=str(MAXF), eczmGr=grade)
     url = f"{ep}/{WFS_OP}?serviceKey={urllib.parse.quote(key)}&" + urllib.parse.urlencode(q)
-    last = None
-    for _ in range(2):
+    for attempt in range(2):
+        last = attempt == 1
         try:
             with urllib.request.urlopen(url, timeout=TIMEOUT) as r:
                 data = r.read()
-            if b"FeatureCollection" not in data[:600]:
-                msg = re.sub(rb"\s+", b" ", data[:300]).decode("utf-8", "replace")
-                raise RuntimeError(f"생태자연도 API 오류: {config.mask(msg)}")
-            return _parse(data)
-        except RuntimeError:
-            raise
         except urllib.error.HTTPError as e:
-            if e.code >= 500:                         # 502·503·504: 서버 장애 → 재시도 무의미
-                _mark_down(f"HTTP {e.code} {e.reason}")
+            if e.code >= 500:                         # 502·503·504: 서버 장애 → 한 번 더, 그래도면 무응답
+                if last:
+                    _mark_down(f"HTTP {e.code} {e.reason}")
+                time.sleep(RETRY_WAIT)
+                continue
             raise RuntimeError(config.mask(f"생태자연도 API 오류: HTTP {e.code} {e.reason}"))
-        except (TimeoutError, socket.timeout) as e:
+        except (TimeoutError, socket.timeout):
             _mark_down(f"응답 시간 초과({TIMEOUT}초)")
-        except urllib.error.URLError as e:
-            if isinstance(e.reason, (TimeoutError, socket.timeout)):
+        except (urllib.error.URLError, ConnectionError, OSError) as e:
+            reason = getattr(e, "reason", e)
+            if isinstance(reason, (TimeoutError, socket.timeout)):
                 _mark_down(f"응답 시간 초과({TIMEOUT}초)")
-            last = e
-        except Exception as e:
-            last = e
-    raise RuntimeError(config.mask(f"생태자연도 API 연결 실패: {last}"))
+            if last:
+                _mark_down(f"연결 실패: {type(reason).__name__}")
+            time.sleep(RETRY_WAIT)
+            continue
+        if b"FeatureCollection" not in data[:600]:   # 서버가 오류 내용을 답함 → shp로 바꾸지 않고 알림
+            msg = re.sub(rb"\s+", b" ", data[:300]).decode("utf-8", "replace")
+            raise RuntimeError(f"생태자연도 API 오류: {config.mask(msg)}")
+        return _parse(data)
 
 
 def _fetch(bbox, grade, depth=0, acc=None):
@@ -171,13 +180,19 @@ def _shp_grades(p5186, radius):
 
 
 # ====================================================================== 공용
+last_map_source = ""          # 마지막 지도 자료 출처 (화면 안내용)
+
+
 def load_grades(p5186, radius: float):
-    """지도용 등급별 피처 {'1':[..],'2':[..],'3':[..]}."""
+    """지도용 등급별 피처 {'1':[..],'2':[..],'3':[..],'9':[..]}. API 서버 무응답일 때만 shp."""
+    global last_map_source
     try:
         g = api_grades(p5186.buffer(radius).bounds)
+        last_map_source = "API"
         return {"1": g["1"], "2": g["2"], "3": [], "9": g.get("9", [])}
-    except Exception:
+    except ApiDown as e:
         grp, _ = _shp_grades(p5186, radius)
+        last_map_source = f"NAS shp ({e})"
         return grp
 
 
@@ -198,7 +213,7 @@ def analyze(p5186, p4326=None) -> dict:
             "special_pct": round(g9, 1),
             "sources": [f"국립생태원 생태자연도 API (조회 {dt.date.today():%Y-%m-%d})"],
         }
-    except Exception as e:
+    except ApiDown as e:                              # 서버 무응답일 때만 shp. 그 밖의 API 오류는 그대로 알림
         api_err = str(e)
     grp, sources = _shp_grades(p5186, 0)
     areas = {k: share(v) for k, v in grp.items()}
@@ -210,5 +225,5 @@ def analyze(p5186, p4326=None) -> dict:
         "grade3_incl_pct": round(areas["3"] + max(100 - covered, 0), 1),
         "special_pct": round(areas["9"], 1),
         "sources": sources,
-        "warning": f"API 실패로 shp 사용: {api_err[:150]}",
+        "warning": f"API 서버 응답 없음으로 NAS shp 사용: {api_err[:150]}",
     }

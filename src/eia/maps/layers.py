@@ -17,6 +17,7 @@ from .. import config, gisio
 from ..rules.engine import lake_dist
 from ..parcel import to_work
 from .base import DARK, HALO, WEB, MapCanvas, draw_parcel, to_web
+from .loc_overlay import label_point
 
 MAP_TITLES = {
     "loc": "대상지 위치도",
@@ -44,6 +45,9 @@ SPEC = {
     "landslide": dict(aspect=1.75, width_m=3000, layer="Base", alpha=0.6),
 }
 MAPS = list(MAP_TITLES)
+# 도면 그리는 방식이 바뀌면 올린다. 이보다 낮은 번호로 그린 도면은 hwpx 만들 때 자동으로 다시 그린다.
+# 2: 대상지 채움 제거·위치도 확대상자/주제도·산줄기 이격 화살표·5영급 표기 (v1.0.11)
+MAP_STYLE = 2
 # 지도 비율 = 검토서 그림 상자 비율 (생태자연도 한 쪽, 그 외 한 쪽 2개) — eia.layout
 from .. import layout as _layout  # noqa: E402
 
@@ -165,7 +169,7 @@ def _canvas(ctx: Ctx, key: str, st: dict) -> MapCanvas:
     k = np.cos(np.radians(ctx.lat))
     c = (ctx.center[0] + st.get("shift_x", 0) / k, ctx.center[1] + st.get("shift_y", 0) / k)
     return MapCanvas(c, st["width_m"], s["aspect"], s["layer"], s["alpha"], lat=ctx.lat,
-                     overlay="Hybrid" if key == "loc" else None)         # 위치도: 도로·관공서·하천·산 이름
+                     overlay=None)      # 위치도 글자·도로는 loc_overlay 가 직접 그림(Hybrid 타일엔 등산로가 박혀 있음)
 
 
 def _radius(cv: MapCanvas, ctx: Ctx):
@@ -190,8 +194,21 @@ INSET_RECT = (0.605, 0.035, 0.365, 0.235)      # 위치도 확대 상자 (x, y, 
 def map_loc(ctx: Ctx, st: dict, cv: MapCanvas):
     from ..analysis import basin as basin_mod
     from ..analysis import ridge as ridge_mod
+    from . import loc_overlay
     a = ctx.analysis
     eb = _ebox(cv)
+    ax = cv.ax
+    rect = INSET_RECT
+    xmin, xmax, ymin, ymax = cv.extent
+    W, H = xmax - xmin, ymax - ymin
+    # 글자를 두지 않을 곳(데이터 좌표): 확대 상자+그 위 범례, 방위표, 축척, 대상지 주변
+    inset_area = box(xmin + W * (rect[0] - 0.02), ymin, xmax, ymin + H * (rect[1] + rect[3] + 0.075))
+    keep_out = unary_union([inset_area,
+                            box(xmax - W * 0.10, ymax - H * 0.13, xmax, ymax),
+                            box(xmin, ymin, xmin + W * 0.30, ymin + H * 0.09),
+                            ctx.pweb.buffer(max(ctx.size_m, 200) / cv.k * 0.6)])
+    px = [cv._data_rect(*g.bounds) for g in getattr(keep_out, "geoms", [keep_out])]
+
     feats, cfg = ridge_mod.load(ctx.p5186, _radius(cv, ctx))
     crossing = {e["name"] for e in (a.get("ridge", {}).get("crossing") or [])}
     for f in feats:
@@ -199,31 +216,36 @@ def map_loc(ctx: Ctx, st: dict, cv: MapCanvas):
             continue            # 위치도에는 종합표 'O' 항목(저촉 산줄기)만 표기
         g = to_web(f.geom)
         if g.intersects(eb):
-            cv.draw(g, color="white", linewidth=6.5, zorder=7)
-            cv.draw(g, color="#ff2fd0", linewidth=3.8, zorder=8)
+            cv.draw(g, color="white", linewidth=6.5, zorder=9)
+            cv.draw(g, color="#ff2fd0", linewidth=3.8, zorder=10)
     main = (a.get("basin") or {}).get("main")
+    main_geom = None
     if main:
         for h in basin_mod.load_basins(ctx.p5186, 0):
             if h["name"] == main["name"]:
-                b = to_web(h["_f"].geom).boundary
-                cv.draw(b, color="black", linewidth=2.4, zorder=5)
-                cv.draw(b, color="#ffe600", linewidth=1.3, zorder=6, linestyle=(0, (5, 3)))
+                main_geom = to_web(h["_f"].geom)
+                b = main_geom.boundary
+                cv.draw(b, color="black", linewidth=2.4, zorder=11)
+                cv.draw(b, color="#ffe600", linewidth=1.3, zorder=12, linestyle=(0, (5, 3)))
                 break
     draw_parcel(cv, ctx.pweb)
-    ax = cv.ax
     if crossing:
         e = a["ridge"]["crossing"][0]
         x, y = cv.rel(0.04, 0.70)
-        ax.text(x, y, f"{e['name']}\n(대상지 통과 약 {e['cross_m']:,}m)", fontsize=15, fontweight="bold",
-                color="#ff2fd0", zorder=40, path_effects=HALO, va="center")
+        t = ax.text(x, y, f"{e['name']}\n(대상지 통과 약 {e['cross_m']:,}m)", fontsize=15, fontweight="bold",
+                    color="#ff2fd0", zorder=40, path_effects=HALO, va="center")
+        t._fixed = True
+        px.append(cv._text_box(t))
     if main:
-        # 대상지와 겹치지 않도록 대상지 반대편(상단/하단) 좌측에 배치
-        py = (ctx.center[1] - cv.extent[2]) / (cv.extent[3] - cv.extent[2])
-        x, y = cv.rel(0.05, 0.16 if py > 0.4 else 0.86)
-        ax.text(x, y, f"수질오염총량\n“{main['name']}” 단위유역\n({main['label']})", fontsize=14,
-                fontweight="bold", color="#ffe600", zorder=40, path_effects=DARK, va="center")
+        # 보이는 해당 단위유역의 가운데(대상지·확대 상자와 겹치지 않게)
+        vis = main_geom.intersection(eb) if main_geom is not None else eb
+        pt = loc_overlay.label_point(vis, keep_out) or vis.representative_point()
+        t = ax.text(pt.x, pt.y, f"수질오염총량\n“{main['name']}” 단위유역\n({main['label']})", fontsize=14,
+                    fontweight="bold", color="#ffe600", zorder=40, path_effects=DARK, ha="center", va="center")
+        t._fixed = True
+        px.append(cv._text_box(t))
+    loc_overlay.draw(ctx, cv, px)
     # 우측 하단: 대상지 확대 상자, 그 바로 위에 범례(대상지만)
-    rect = INSET_RECT
     cv.inset(ctx.pweb, rect)
     cv.decorate(scale_m=1000, legend=[Patch(fc="none", ec="#e60000", lw=2, label="대상지")],
                 legend_kw=dict(loc="lower right", bbox_to_anchor=(rect[0] + rect[2], rect[1] + rect[3] + 0.006),
@@ -436,12 +458,9 @@ def map_basin(ctx: Ctx, st: dict, cv: MapCanvas):
         hit = h["name"] == main
         cv.draw(g, facecolor="#ffcc80" if hit else "#b3e5fc", edgecolor="#1a237e", linewidth=1.8,
                 alpha=0.45, zorder=5)
-        part = g.intersection(eb)
-        if hit:          # 해당 유역 이름표는 대상지를 가리지 않는 곳에 둔다(인출 화살표 없음)
-            free = part.difference(ctx.pweb.buffer(max(ctx.size_m, 300) / cv.k))
-            part = free if not free.is_empty else part
-        c = part.representative_point()
-        if h["name"]:
+        # 이름표: 보이는 유역의 가운데(경계선 위가 아니라 안쪽), 대상지와 겹치지 않게 — 인출 화살표 없음
+        c = label_point(g.intersection(eb), ctx.pweb.buffer(max(ctx.size_m, 300) / cv.k))
+        if h["name"] and c is not None:
             label = f"{h['name']}\n({ctx.analysis['basin']['main']['label']})" if hit else h["name"]
             cv.ax.text(c.x, c.y, label, fontsize=15, fontweight="bold", color="#0d1b5e", ha="center",
                        va="center", zorder=9, bbox=dict(fc="white", ec="none", alpha=0.7, pad=1))

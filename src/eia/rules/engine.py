@@ -419,7 +419,7 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
         dict(prow("겨울철새도래지", ["migratory"]), optional=True),
         {"label": "상수원보호구역", "ox": _ox(bool(ws and ws.get("inside"))), "text": zone_row(ws, zj)},
         {"label": "취수장", "ox": ("X" if auto["status"] == "clear" else "-") if auto
-         else "-" if intake_m_shown is None else _ox(intake_m_shown == 0),
+         else "X" if intake_m_shown is None else _ox(intake_m_shown == 0),
          "text": auto["row"] if auto else
                  P["intake_unknown"] if intake_m_shown is None else f"최근접 {sep(intake_m_shown)}({intake_name})"
                  + (f", 유하거리 {km(ij['flow_m'])}" if ij and ij.get("flow_m") is not None else "")},

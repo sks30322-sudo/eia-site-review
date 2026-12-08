@@ -266,13 +266,13 @@ class MapCanvas:
             else:
                 ann.xyann = cur
 
-    def inset(self, parcel_web, rect=(0.605, 0.035, 0.365, 0.235), layer="Satellite", fill=0.45):
+    def inset(self, parcel_web, rect=(0.605, 0.035, 0.365, 0.235), layer="Satellite", fill=0.9):
         """대상지 확대 상자. rect=(x, y, 폭, 높이) 도면 비율(왼쪽 아래 기준). 대상지가 상자 폭·높이의 약 fill만큼 차도록 맞춘다."""
         fw, fh = self.fig.get_size_inches()
         box_aspect = (rect[2] * fw) / (rect[3] * fh)
         bx0, by0, bx1, by1 = parcel_web.bounds
         cx, cy = (bx0 + bx1) / 2, (by0 + by1) / 2
-        w = max((bx1 - bx0) / fill, (by1 - by0) / fill * box_aspect, 300 / self.k)   # 최소 폭 약 300m (위성 타일 최대 확대 한계)
+        w = max((bx1 - bx0) / fill, (by1 - by0) / fill * box_aspect, 80 / self.k)    # 최소 폭 약 80m
         h = w / box_aspect
         ext = (cx - w / 2, cx + w / 2, cy - h / 2, cy + h / 2)
         ax = self.fig.add_axes(rect, zorder=45)

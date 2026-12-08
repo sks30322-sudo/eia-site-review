@@ -579,6 +579,8 @@ with tabs[2]:
             r = pipeline.run_maps(P, progress=progress_cb(bar))
             for k, e in r["errors"].items():
                 st.error(f"{MAP_TITLES[k]}: {e}")
+            for k, n in r.get("notes", {}).items():
+                st.warning(f"{MAP_TITLES[k]}: {n}")
             save("지도 작성 완료")
             st.rerun()
         cB.caption("각 지도의 [도면 수정]에서 범위·이동·설명상자 위치를 바꾼 뒤 [다시 그리기]를 누르세요. "
@@ -586,6 +588,10 @@ with tabs[2]:
                    "(좌우: +오른쪽, 상하: +위 · 두 칸을 비우면 자동 배치).")
         from eia.maps import maps_for
         TMAPS = maps_for(P.project_type)
+        _old = pipeline.stale_maps(P)
+        if _old:
+            st.warning("이전 버전 방식으로 그린 도면이 있습니다: " + ", ".join(MAP_TITLES[k] for k in _old)
+                       + " — [▶ 지도 전체 작성]을 누르세요. (누르지 않아도 ④ hwpx 생성 때 자동으로 다시 그립니다)")
         st.caption(f"{PROJECT_TYPES.get(P.project_type)} 지도 {len(TMAPS)}종: " + ", ".join(MAP_TITLES[k] for k in TMAPS))
         for row in range(0, len(TMAPS), 2):
             cols = st.columns(2)
