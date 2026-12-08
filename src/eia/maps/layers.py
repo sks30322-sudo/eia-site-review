@@ -38,7 +38,7 @@ SPEC = {
     "forest_age": dict(aspect=1.75, width_m=3000, layer="Base", alpha=0.5),
     "ridge": dict(aspect=1.75, width_m=5000, layer="Base", alpha=0.8),
     "slope": dict(aspect=1.75, width_m=3000, layer="Base", alpha=0.5),
-    "basin": dict(aspect=1.75, width_m=14000, layer="Base", alpha=0.8),
+    "basin": dict(aspect=1.75, width_m=9000, layer="Base", alpha=0.8),
     "water": dict(aspect=1.75, width_m=6000, layer="Base", alpha=0.8),
     "census": dict(aspect=1.75, width_m=9000, layer="Base", alpha=0.8),
     "landslide": dict(aspect=1.75, width_m=3000, layer="Base", alpha=0.6),
@@ -146,7 +146,7 @@ def default_settings(ctx: Ctx | None = None) -> dict:
     for k, s in SPEC.items():
         w = s["width_m"]
         if ctx is not None:
-            mult = {"loc": 3.0, "eco": 1.6, "ridge": 2.6, "basin": 6, "water": 3, "census": 4}.get(k, 1.6)
+            mult = {"loc": 3.0, "eco": 1.6, "ridge": 2.6, "basin": 4, "water": 3, "census": 4}.get(k, 1.6)
             w = max(w, round(ctx.size_m * mult, -2))
         out[k] = {"width_m": w, "shift_x": 0, "shift_y": 0, "callout_dx": None, "callout_dy": None}
     return out
@@ -176,15 +176,16 @@ def _dist_txt(m):
 
 
 # ------------------------------------------------------------------ 위치도
+INSET_RECT = (0.605, 0.035, 0.365, 0.235)      # 위치도 확대 상자 (x, y, 폭, 높이) 도면 비율
+
+
 def map_loc(ctx: Ctx, st: dict, cv: MapCanvas):
     from ..analysis import basin as basin_mod
     from ..analysis import ridge as ridge_mod
     a = ctx.analysis
     eb = _ebox(cv)
-    leg = []
     feats, cfg = ridge_mod.load(ctx.p5186, _radius(cv, ctx))
     crossing = {e["name"] for e in (a.get("ridge", {}).get("crossing") or [])}
-    drawn = False
     for f in feats:
         if not crossing or ridge_mod.clean(gisio.name_of(f, cfg["name"])) not in crossing:
             continue            # 위치도에는 종합표 'O' 항목(저촉 산줄기)만 표기
@@ -192,10 +193,6 @@ def map_loc(ctx: Ctx, st: dict, cv: MapCanvas):
         if g.intersects(eb):
             cv.draw(g, color="white", linewidth=6.5, zorder=7)
             cv.draw(g, color="#ff2fd0", linewidth=3.8, zorder=8)
-            drawn = True
-    if drawn:
-        nm = ", ".join(sorted(crossing)) if crossing else "주변 산줄기"
-        leg.append(Line2D([0], [0], color="#ff2fd0", lw=3.5, label=f"백두대간·정맥·기맥·지맥 ({nm})"))
     main = (a.get("basin") or {}).get("main")
     if main:
         for h in basin_mod.load_basins(ctx.p5186, 0):
@@ -203,10 +200,8 @@ def map_loc(ctx: Ctx, st: dict, cv: MapCanvas):
                 b = to_web(h["_f"].geom).boundary
                 cv.draw(b, color="black", linewidth=2.4, zorder=5)
                 cv.draw(b, color="#ffe600", linewidth=1.3, zorder=6, linestyle=(0, (5, 3)))
-                leg.append(Line2D([0], [0], color="#ffe600", lw=1.5, ls=(0, (5, 3)),
-                                  label=f"수질오염총량 단위유역 경계({main['name']})"))
                 break
-    draw_parcel(cv, ctx.pweb, fill_alpha=0.0)
+    draw_parcel(cv, ctx.pweb)
     ax = cv.ax
     if crossing:
         e = a["ridge"]["crossing"][0]
@@ -219,8 +214,12 @@ def map_loc(ctx: Ctx, st: dict, cv: MapCanvas):
         x, y = cv.rel(0.05, 0.16 if py > 0.4 else 0.86)
         ax.text(x, y, f"수질오염총량\n“{main['name']}” 단위유역\n({main['label']})", fontsize=14,
                 fontweight="bold", color="#ffe600", zorder=40, path_effects=DARK, va="center")
-    leg.append(Patch(fc=(1, 0, 0, 0.1), ec="#e60000", lw=2, label="대상지"))
-    cv.decorate(scale_m=1000, legend=leg)
+    # 우측 하단: 대상지 확대 상자, 그 바로 위에 범례(대상지만)
+    rect = INSET_RECT
+    cv.inset(ctx.pweb, rect)
+    cv.decorate(scale_m=1000, legend=[Patch(fc="none", ec="#e60000", lw=2, label="대상지")],
+                legend_kw=dict(loc="lower right", bbox_to_anchor=(rect[0] + rect[2], rect[1] + rect[3] + 0.006),
+                               borderaxespad=0, framealpha=1.0, edgecolor="black", fancybox=False))
 
 
 # ------------------------------------------------------------------ 생태자연도
@@ -238,10 +237,10 @@ def map_eco(ctx: Ctx, st: dict, cv: MapCanvas):
         mpl.rcParams["hatch.linewidth"] = 1.6        # 저장 시점에 읽히므로 지도마다 다시 지정
         u = to_web(unary_union([g.buffer(0) for g in grp["9"]]))
         cv.draw(u, facecolor="none", edgecolor=col["9"], hatch="///", linewidth=1.6, zorder=6)
-    draw_parcel(cv, ctx.pweb, fill_alpha=0.10)
+    draw_parcel(cv, ctx.pweb)
     h = [Patch(fc=col["1"], ec="black", label="1등급"), Patch(fc=col["2"], ec="black", label="2등급"),
          Patch(fc="white", ec="black", label="3등급"), Patch(fc="white", ec=col["9"], hatch="///", lw=1.6, label="별도관리지역"),
-         Patch(fc=(1, 0, 0, 0.1), ec="#e60000", lw=2, label="대상지")]
+         Patch(fc="none", ec="#e60000", lw=2, label="대상지")]
     leg = cv.decorate(legend=h, legend_title="생태자연도",
                       legend_kw=dict(fontsize=13, title_fontsize=14, framealpha=1.0, edgecolor="black",
                                      fancybox=False, borderpad=0.8, handlelength=2.4,
@@ -266,7 +265,7 @@ def _forest(ctx, cv, field, colors):
             continue
         present.add(k)
         cv.draw(gw, facecolor=colors.get(k, "#cccccc"), edgecolor="#555555", linewidth=0.3, alpha=0.65, zorder=5)
-    draw_parcel(cv, ctx.pweb, fill_alpha=0.0)
+    draw_parcel(cv, ctx.pweb)
     leg = [Patch(fc=colors[k], ec="#555", alpha=0.7, label=k) for k in colors if k in present]
     leg.append(Patch(fc="none", ec="#e60000", lw=2, label="대상지"))
     cv.decorate(legend=leg)
@@ -342,7 +341,7 @@ def map_slope(ctx: Ctx, st: dict, cv: MapCanvas):
     colors = ["#2e7d32", "#9ccc65", "#ffee58", "#ffa726", "#ef5350", "#8e0000"]
     cv.ax.pcolormesh(X, Y, S, cmap=ListedColormap(colors), norm=BoundaryNorm([0, 5, 10, 15, 20, 25, 90], 6),
                      alpha=0.6, zorder=5, shading="flat")
-    draw_parcel(cv, ctx.pweb, fill_alpha=0.0)
+    draw_parcel(cv, ctx.pweb)
     names = ["5° 미만", "5~10°", "10~15°", "15~20°", "20~25°", "25° 이상"]
     leg = [Patch(fc=c, ec="none", alpha=0.7, label=n) for c, n in zip(colors, names)]
     leg.append(Patch(fc="none", ec="#e60000", lw=2, label="대상지"))
@@ -361,14 +360,16 @@ def map_basin(ctx: Ctx, st: dict, cv: MapCanvas):
         hit = h["name"] == main
         cv.draw(g, facecolor="#ffcc80" if hit else "#b3e5fc", edgecolor="#1a237e", linewidth=1.8,
                 alpha=0.45, zorder=5)
-        c = g.intersection(eb).representative_point()
+        part = g.intersection(eb)
+        if hit:          # 해당 유역 이름표는 대상지를 가리지 않는 곳에 둔다(인출 화살표 없음)
+            free = part.difference(ctx.pweb.buffer(max(ctx.size_m, 300) / cv.k))
+            part = free if not free.is_empty else part
+        c = part.representative_point()
         if h["name"]:
-            cv.ax.text(c.x, c.y, h["name"], fontsize=15, fontweight="bold", color="#0d1b5e", ha="center", zorder=9,
-                       bbox=dict(fc="white", ec="none", alpha=0.7, pad=1))
-    if main:
-        b = ctx.analysis["basin"]["main"]
-        cv.callout(f"{main}\n({b['label']})", ctx.center, (st["callout_dx"], st["callout_dy"]), fs=15)
-    draw_parcel(cv, ctx.pweb, fill_alpha=0.0)
+            label = f"{h['name']}\n({ctx.analysis['basin']['main']['label']})" if hit else h["name"]
+            cv.ax.text(c.x, c.y, label, fontsize=15, fontweight="bold", color="#0d1b5e", ha="center",
+                       va="center", zorder=9, bbox=dict(fc="white", ec="none", alpha=0.7, pad=1))
+    draw_parcel(cv, ctx.pweb)
     leg = [Patch(fc="#ffcc80", ec="#1a237e", alpha=0.6, label=f"{main or '해당'} 단위유역"),
            Patch(fc="#b3e5fc", ec="#1a237e", alpha=0.6, label="인접 단위유역"),
            Patch(fc="none", ec="#e60000", lw=2, label="대상지")]
@@ -499,7 +500,7 @@ def map_landslide(ctx: Ctx, st: dict, cv: MapCanvas):
                    color="#b71c1c", ha="center", va="center", zorder=60,
                    bbox=dict(fc="white", ec="#b71c1c", alpha=0.95, pad=6))
         ok = False
-    draw_parcel(cv, ctx.pweb, fill_alpha=0.0)
+    draw_parcel(cv, ctx.pweb)
     leg = ([Patch(fc=c, ec="none", alpha=0.85, label=f"{g}등급") for g, c in LS_COLORS.items()] if ok else [])
     leg.append(Patch(fc="none", ec="#e60000", lw=2, label="대상지"))
     cv.decorate(legend=leg, legend_title="산사태위험등급")
@@ -538,6 +539,8 @@ def render(ctx: Ctx, key: str, settings: dict | None = None) -> str:
     default = default_settings(ctx)[key]
     st = dict(default)
     st.update((settings or {}).get(key) or {})
+    if key == "basin" and st["width_m"] == max(14000, round(ctx.size_m * 6, -2)):   # v1.0.8 이전 기본 폭
+        st["width_m"] = default["width_m"]
     if key == "water" and st["width_m"] == default["width_m"]:       # 폭을 직접 바꾸지 않은 경우만 자동 확대
         st["width_m"] = water_width(ctx, st["width_m"])
     if key == "ridge" and st["width_m"] == default["width_m"]:

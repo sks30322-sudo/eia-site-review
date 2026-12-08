@@ -129,6 +129,7 @@ class MapCanvas:
         ax.axis("off")
         self.parcel_bounds = None
         self._callouts = []
+        self.reserved = []          # 범례·글자가 피해야 할 화면 영역(픽셀) — 확대 상자 등
         img, ext, self.missing = basemap(xmin, ymin, xmax, ymax, layer, overlay=overlay)
         ax.imshow(img, extent=ext, origin="upper", alpha=alpha, zorder=0, interpolation="bilinear")
         ax.set_xlim(xmin, xmax)
@@ -168,6 +169,7 @@ class MapCanvas:
                  self._data_rect(xmin + W * 0.02, ymin + H * 0.02, x0 + L + W * 0.02, y0 + H * 0.06)]
         if self.parcel_bounds:
             fixed.append(self._data_rect(*self.parcel_bounds))
+        fixed += self.reserved
         leg = None
         if legend:
             kw = dict(fontsize=11, framealpha=0.95, title=legend_title, title_fontsize=12)
@@ -264,6 +266,34 @@ class MapCanvas:
             else:
                 ann.xyann = cur
 
+    def inset(self, parcel_web, rect=(0.605, 0.035, 0.365, 0.235), layer="Satellite", fill=0.45):
+        """대상지 확대 상자. rect=(x, y, 폭, 높이) 도면 비율(왼쪽 아래 기준). 대상지가 상자 폭·높이의 약 fill만큼 차도록 맞춘다."""
+        fw, fh = self.fig.get_size_inches()
+        box_aspect = (rect[2] * fw) / (rect[3] * fh)
+        bx0, by0, bx1, by1 = parcel_web.bounds
+        cx, cy = (bx0 + bx1) / 2, (by0 + by1) / 2
+        w = max((bx1 - bx0) / fill, (by1 - by0) / fill * box_aspect, 300 / self.k)   # 최소 폭 약 300m (위성 타일 최대 확대 한계)
+        h = w / box_aspect
+        ext = (cx - w / 2, cx + w / 2, cy - h / 2, cy + h / 2)
+        ax = self.fig.add_axes(rect, zorder=45)
+        img, iext, _ = basemap(ext[0], ext[2], ext[1], ext[3], layer, minpx=rect[2] * fw * self.fig.dpi * 1.2)
+        ax.imshow(img, extent=iext, origin="upper", zorder=0, interpolation="bilinear")
+        draw_geom(ax, parcel_web, facecolor="none", edgecolor="white", linewidth=5.0, zorder=19)
+        draw_geom(ax, parcel_web, facecolor="none", edgecolor="#e60000", linewidth=2.6, zorder=20)
+        ax.set_xlim(ext[0], ext[1])
+        ax.set_ylim(ext[2], ext[3])
+        ax.set_aspect("auto")
+        ax.set_xticks([]); ax.set_yticks([])
+        for sp in ax.spines.values():
+            sp.set_edgecolor("white"); sp.set_linewidth(3.0)
+        # 흰 테두리 바깥 검은 선
+        self.ax.add_patch(Rectangle(self.rel(rect[0], rect[1]), (self.extent[1] - self.extent[0]) * rect[2],
+                                    (self.extent[3] - self.extent[2]) * rect[3], fc="none", ec="black",
+                                    lw=1.2, zorder=44, transform=self.ax.transData))
+        W, H = self.fig.bbox.width, self.fig.bbox.height
+        self.reserved.append((rect[0] * W - 10, rect[1] * H - 10, (rect[0] + rect[2]) * W + 10, (rect[1] + rect[3]) * H + 10))
+        return ax
+
     def callout(self, text, xy, dxy_rel=None, color="#0d1b5e", fs=13, away_from=None):
         """dxy_rel=(dx,dy) 지도 폭/높이 비율. None이면 away_from(대상지 중심) 반대 방향으로 자동 배치."""
         manual = dxy_rel is not None and None not in dxy_rel
@@ -310,7 +340,7 @@ def draw_geom(ax, g, **kw):
             draw_geom(ax, p, **kw)
 
 
-def draw_parcel(canvas: MapCanvas, parcel_web, fill_alpha=0.10, style="halo"):
+def draw_parcel(canvas: MapCanvas, parcel_web, fill_alpha=0.0, style="halo"):
     """대상지 경계. 도면 안에는 글자를 넣지 않는다(이름은 범례에만 표기)."""
     ax = canvas.ax
     canvas.parcel_bounds = tuple(parcel_web.bounds)

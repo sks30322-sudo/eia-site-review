@@ -134,21 +134,13 @@ def _fetch(bbox, grade, depth=0, acc=None):
 
 def api_grades(bbox5186, grades=("1", "2", "9")) -> dict[str, list]:
     """{'1':[geom..], '2':[..], '9':[..]} — 일 단위 캐시.
-    별도관리지역(9)은 API가 이 코드를 지원하지 않을 수 있어 일반 오류면 빈 목록으로 둔다."""
-    key = hashlib.md5(f"{bbox5186}{grades}{dt.date.today()}".encode()).hexdigest()[:16]
+    한 등급이라도 실패하면 예외를 그대로 올려 shp로 대체한다(일부만 빈 결과를 캐시하지 않음).
+    별도관리지역(9)도 API에서 조회됨을 확인(2026-12-08)."""
+    key = hashlib.md5(f"v2{bbox5186}{grades}{dt.date.today()}".encode()).hexdigest()[:16]
     cache = config.cache_dir("eco") / f"{key}.pkl"
     if cache.exists():
         return pickle.loads(cache.read_bytes())
-    out = {}
-    for g in grades:
-        try:
-            out[g] = list(_fetch(tuple(bbox5186), g).values())
-        except ApiDown:
-            raise
-        except RuntimeError:
-            if g != "9":
-                raise
-            out[g] = []
+    out = {g: list(_fetch(tuple(bbox5186), g).values()) for g in grades}
     cache.write_bytes(pickle.dumps(out))
     return out
 
