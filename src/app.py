@@ -462,7 +462,7 @@ with tabs[0]:
         m = folium.Map(location=[c.y, c.x], zoom_start=14, tiles=None)
         folium.TileLayer("OpenStreetMap", name="지도").add_to(m)
         folium.TileLayer("Esri.WorldImagery", name="위성").add_to(m)
-        folium.GeoJson(P.parcel, style_function=lambda _: {"color": "#e60000", "weight": 3, "fillOpacity": 0.1}).add_to(m)
+        folium.GeoJson(P.parcel, style_function=lambda _: {"color": "#e60000", "weight": 3, "fillOpacity": 0}).add_to(m)
         folium.LayerControl().add_to(m)
         m.fit_bounds([[g.bounds[1], g.bounds[0]], [g.bounds[3], g.bounds[2]]])
         st_folium(m, height=420, use_container_width=True, returned_objects=[])

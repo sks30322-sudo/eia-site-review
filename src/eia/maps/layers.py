@@ -34,11 +34,11 @@ MAP_TITLES = {
 SPEC = {
     "loc": dict(aspect=0.739, width_m=6200, layer="Satellite", alpha=1.0),
     "eco": dict(aspect=0.78, width_m=2400, layer="Base", alpha=1.0),
-    "forest_type": dict(aspect=1.75, width_m=3000, layer="Base", alpha=0.5),
-    "forest_age": dict(aspect=1.75, width_m=3000, layer="Base", alpha=0.5),
-    "ridge": dict(aspect=1.75, width_m=5000, layer="Base", alpha=0.8),
-    "slope": dict(aspect=1.75, width_m=3000, layer="Base", alpha=0.5),
-    "basin": dict(aspect=1.75, width_m=9000, layer="Base", alpha=0.8),
+    "forest_type": dict(aspect=1.75, width_m=2400, layer="Base", alpha=0.5),
+    "forest_age": dict(aspect=1.75, width_m=2400, layer="Base", alpha=0.5),
+    "ridge": dict(aspect=1.75, width_m=4000, layer="Base", alpha=0.8),
+    "slope": dict(aspect=1.75, width_m=2400, layer="Base", alpha=0.5),
+    "basin": dict(aspect=1.75, width_m=7000, layer="Base", alpha=0.8),
     "water": dict(aspect=1.75, width_m=6000, layer="Base", alpha=0.8),
     "census": dict(aspect=1.75, width_m=9000, layer="Base", alpha=0.8),
     "landslide": dict(aspect=1.75, width_m=3000, layer="Base", alpha=0.6),
@@ -141,12 +141,20 @@ def format_percent(ratio) -> str:
     return "" if ratio is None else f"{round(ratio * 100, 4):g}"
 
 
+# 기본 폭 = max(SPEC 폭, 대상지 크기 × 배수)
+WIDTH_MULT = {"loc": 3.0, "eco": 1.6, "ridge": 2.1, "basin": 3, "water": 3, "census": 4,
+              "forest_type": 1.3, "forest_age": 1.3, "slope": 1.3}
+# 예전 버전의 기본 폭(폭, 배수). 이 값 그대로 저장된 프로젝트는 '직접 바꾸지 않은 것'으로 보고 새 기본 폭을 쓴다.
+OLD_DEFAULTS = {"basin": [(14000, 6), (9000, 4)], "ridge": [(5000, 2.6)],
+                "slope": [(3000, 1.6)], "forest_type": [(3000, 1.6)], "forest_age": [(3000, 1.6)]}
+
+
 def default_settings(ctx: Ctx | None = None) -> dict:
     out = {}
     for k, s in SPEC.items():
         w = s["width_m"]
         if ctx is not None:
-            mult = {"loc": 3.0, "eco": 1.6, "ridge": 2.6, "basin": 4, "water": 3, "census": 4}.get(k, 1.6)
+            mult = WIDTH_MULT.get(k, 1.6)
             w = max(w, round(ctx.size_m * mult, -2))
         out[k] = {"width_m": w, "shift_x": 0, "shift_y": 0, "callout_dx": None, "callout_dy": None}
     return out
@@ -254,10 +262,11 @@ AG_COL = {"1영급": "#fff9c4", "2영급": "#fff176", "3영급": "#ffd54f", "4�
           "6영급": "#bf360c", "무립목지/비산림": "#e0e0e0"}
 
 
-def _forest(ctx, cv, field, colors):
+def _forest(ctx, cv, field, colors, label_keys=()):
     from ..analysis import forest as fr
     eb = _ebox(cv)
     present = set()
+    marks = []
     for g, a in fr.load(ctx.p5186):
         k = a.get(field) or fr.NONFOREST
         gw = to_web(g)
@@ -265,6 +274,28 @@ def _forest(ctx, cv, field, colors):
             continue
         present.add(k)
         cv.draw(gw, facecolor=colors.get(k, "#cccccc"), edgecolor="#555555", linewidth=0.3, alpha=0.65, zorder=5)
+        if k in label_keys:
+            marks.append((k, gw.intersection(eb)))
+    if marks:            # 지정 영급 도면 표기: 작은 조각은 빼고, 가까운 이름표는 하나만
+        min_area = eb.area * 0.006
+        min_gap = (cv.extent[1] - cv.extent[0]) * 0.11
+        placed = []
+        merged = []
+        for k in label_keys:          # 맞닿은 같은 영급 조각은 하나로 합쳐 한 번만 표기
+            u = unary_union([p.buffer(0) for kk, p in marks if kk == k])
+            merged += [(k, p) for p in getattr(u, "geoms", [u])]
+        for k, part in sorted(merged, key=lambda m: -m[1].area):
+            if part.area < min_area:
+                continue
+            away = part.difference(ctx.pweb.boundary.buffer(min_gap * 0.6))   # 대상지 경계선 위는 피함
+            if away.is_empty or away.area < min_area * 0.3:
+                continue
+            pt = away.representative_point()
+            if any(pt.distance(q) < min_gap for q in placed):
+                continue
+            placed.append(pt)
+            cv.ax.text(pt.x, pt.y, k, fontsize=11, fontweight="bold", color="#7f2704", ha="center", va="center",
+                       zorder=12, bbox=dict(fc="white", ec="#7f2704", lw=0.8, alpha=0.85, pad=1.5))._fixed = True
     draw_parcel(cv, ctx.pweb)
     leg = [Patch(fc=colors[k], ec="#555", alpha=0.7, label=k) for k in colors if k in present]
     leg.append(Patch(fc="none", ec="#e60000", lw=2, label="대상지"))
@@ -276,10 +307,45 @@ def map_forest_type(ctx, st, cv):
 
 
 def map_forest_age(ctx, st, cv):
-    _forest(ctx, cv, "AGCLS_NM", AG_COL)
+    _forest(ctx, cv, "AGCLS_NM", AG_COL, label_keys=("5영급",))
 
 
 # ------------------------------------------------------------------ 산줄기
+def _distance_arrow(cv, ctx, aw, bw, name, d, nearest):
+    """대상지 경계 → 산줄기 최단 이격거리 화살표(양쪽 화살머리)와 거리 표기.
+    산줄기가 도면 밖이면 도면 가장자리까지만 그리고(한쪽 화살머리) '도면 밖'으로 적는다."""
+    from shapely.geometry import LineString
+    same = [v["dist_m"] for v in nearest.values() if v and v.get("name") == name and v.get("dist_m")]
+    d = same[0] if same else d                      # 검토문구와 같은 거리 값
+    xmin, xmax, ymin, ymax = cv.extent
+    mx_, my_ = (xmax - xmin) * 0.03, (ymax - ymin) * 0.03
+    inner = box(xmin + mx_, ymin + my_, xmax - mx_, ymax - my_)
+    seg = LineString([(aw.x, aw.y), (bw.x, bw.y)])
+    inside = inner.contains(bw)
+    vis = seg.intersection(inner)
+    if vis.is_empty or vis.length == 0:
+        return
+    (x0, y0), (x1, y1) = (aw.x, aw.y), (bw.x, bw.y) if inside else list(vis.coords)[-1]
+    cv.ax.annotate("", xy=(x1, y1), xytext=(x0, y0), zorder=30,
+                   arrowprops=dict(arrowstyle="<|-|>" if inside else "-|>", color="#d50000", lw=2.2,
+                                   mutation_scale=18, shrinkA=0, shrinkB=0))
+    # 거리 글자는 화살표 옆(대상지 반대쪽)에 둔다
+    vx, vy = x1 - x0, y1 - y0
+    L = math.hypot(vx, vy) or 1
+    nx, ny = -vy / L, vx / L
+    cx, cy = ctx.center
+    mid = ((x0 + x1) / 2, (y0 + y1) / 2)
+    if (mid[0] - cx) * nx + (mid[1] - cy) * ny < 0:     # 대상지 중심에서 멀어지는 쪽 법선
+        nx, ny = -nx, -ny
+    txt = f"{name + ' ' if name else ''}{_dist_txt(d)}" + ("" if inside else " (도면 밖)")
+    half_w = len(txt) * 6.0                          # 글자 상자 반폭(pt) 근사 — 세로 화살표에서 글자가 선을 덮지 않게
+    off = (nx * (14 + half_w * abs(nx)), ny * (14 + 10 * abs(ny)))
+    t = cv.ax.annotate(txt, mid, xytext=off, textcoords="offset points", fontsize=12,
+                       fontweight="bold", color="#d50000", ha="center", va="center", zorder=31,
+                       bbox=dict(fc="white", ec="#d50000", lw=0.8, alpha=0.9, pad=1.5))
+    t._fixed = True
+
+
 def map_ridge(ctx: Ctx, st: dict, cv: MapCanvas):
     from ..analysis import ridge as ridge_mod
     feats, cfg = ridge_mod.load(ctx.p5186, _radius(cv, ctx))
@@ -291,10 +357,11 @@ def map_ridge(ctx: Ctx, st: dict, cv: MapCanvas):
     for f in feats:
         g = to_web(f.geom)
         cls = ridge_mod.norm_cls(f.get(cfg["cls"]))
-        present.add(cls)
         cv.draw(g, color=colors.get(cls, "#7b1fa2"), linewidth=3.2, zorder=8)
         name = ridge_mod.clean(gisio.name_of(f, cfg["name"]))
         clip = g.intersection(_ebox(cv))
+        if not clip.is_empty:
+            present.add(cls)                 # 범례에는 도면에 보이는 산줄기만
         if name and name not in seen_lab and not clip.is_empty:
             mid = clip.interpolate(0.5, normalized=True)
             cv.ax.text(mid.x, mid.y, name, fontsize=12, color="#4a148c", fontweight="bold", zorder=9,
@@ -308,6 +375,15 @@ def map_ridge(ctx: Ctx, st: dict, cv: MapCanvas):
             pt = target.intersection(ctx.pweb.buffer(200)).representative_point()
             cv.callout(f"{e['name']}\n(대상지 통과 약 {e['cross_m']:,}m)", (pt.x, pt.y),
                        (st["callout_dx"], st["callout_dy"]), color="#4a148c", away_from=ctx.center)
+    else:                # 통과하지 않으면 가장 가까운 산줄기까지 최단 이격거리를 양쪽 화살표로
+        near = min(feats, key=lambda f: f.geom.distance(ctx.p5186), default=None)
+        if near is not None:
+            from shapely.ops import nearest_points
+            a5, b5 = nearest_points(ctx.p5186, near.geom)
+            d = a5.distance(b5)
+            if d > 0:
+                _distance_arrow(cv, ctx, to_web(a5), to_web(b5), ridge_mod.clean(gisio.name_of(near, cfg["name"])),
+                                d, r.get("nearest") or {})
     draw_parcel(cv, ctx.pweb)
     leg = [Line2D([0], [0], color=colors[c], lw=3, label=c) for c in colors if c in present]
     leg.append(Patch(fc="none", ec="#e60000", lw=2, label="대상지"))
@@ -539,7 +615,7 @@ def render(ctx: Ctx, key: str, settings: dict | None = None) -> str:
     default = default_settings(ctx)[key]
     st = dict(default)
     st.update((settings or {}).get(key) or {})
-    if key == "basin" and st["width_m"] == max(14000, round(ctx.size_m * 6, -2)):   # v1.0.8 이전 기본 폭
+    if any(st["width_m"] == max(w, round(ctx.size_m * m, -2)) for w, m in OLD_DEFAULTS.get(key, [])):
         st["width_m"] = default["width_m"]
     if key == "water" and st["width_m"] == default["width_m"]:       # 폭을 직접 바꾸지 않은 경우만 자동 확대
         st["width_m"] = water_width(ctx, st["width_m"])
