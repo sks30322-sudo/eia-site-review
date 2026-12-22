@@ -1,6 +1,8 @@
 """분석 → 지도 → 문구 → hwpx 일괄 실행 (UI와 CLI 공용)."""
 from __future__ import annotations
 
+import os
+
 from . import analysis, config, maps
 from .hwpx import build
 from .maps.layers import Ctx
@@ -80,6 +82,19 @@ def build_hwpx(pj: Project, out=None):
     if pj.content is None:
         make(pj)
     notes = []
+    # '1. 용도지역 현황': 이전 버전 프로젝트에는 분석·문구·도면이 없으므로 hwpx 만들 때 채운다
+    try:
+        if "landuse" not in (pj.analysis or {}):
+            run_analysis(pj, ["landuse"])
+        if not (pj.content or {}).get("zoning") or pj.content["zoning"].get("national", [""])[0].startswith("○ 확인 필요"):
+            from .rules.engine import zoning_content
+            pj.content["zoning"] = zoning_content((pj.analysis or {}).get("landuse"))
+        if "zoning" in maps.maps_for(pj.project_type) and not (pj.maps.get("zoning") and os.path.exists(pj.maps["zoning"])):
+            err = run_maps(pj, keys=["zoning"])["errors"].get("zoning")
+            if err:
+                notes.append("용도지역도를 그리지 못했습니다: " + config.mask(err)[:150])
+    except Exception as e:
+        notes.append("용도지역 현황 준비 실패: " + config.mask(str(e))[:150])
     wat = (pj.analysis or {}).get("water") or {}
     if wat.get("map_stale") and "water" in maps.maps_for(pj.project_type) and pj.maps.get("water"):
         try:                                      # 옛 범례('저수지·호소')가 든 수계도를 다시 작성

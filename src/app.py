@@ -537,6 +537,20 @@ with tabs[1]:
                 st.warning("경사도는 SRTM 30m 참고값입니다. 30m DEM은 급경사를 과소평가하므로 골프장 25°·40% 기준 판정에는 "
                            "정밀 DEM(등고선/GeoTIFF)을 옵션에 지정해 다시 분석하세요.")
             flow_panel(A.get("flow"))
+            lu = A.get("landuse") or {}
+            if lu and not lu.get("error"):
+                st.subheader("용도지역·지역지구")
+                with st.container(border=True):
+                    st.write("**국계법에 따른 지역지구** " + ", ".join(lu.get("national") or ["-"]))
+                    st.write("**다른 법령에 따른 지역지구**")
+                    st.dataframe(pd.DataFrame(lu.get("other", [])).rename(columns={"name": "지역지구", "law": "근거 법령"}),
+                                 hide_index=True, use_container_width=True)
+                    if lu.get("unknown_law"):
+                        st.warning("근거 법령 이름을 모르는 지역지구: " + ", ".join(lu["unknown_law"])
+                                   + " — ④ 문구에서 법령 이름을 직접 적어 주세요.")
+                    st.caption(f"조회 필지 {lu.get('pnus')}개 · {lu.get('source', '')}")
+            elif not lu:
+                st.info("용도지역·지역지구 분석이 아직 없습니다. 위 '실행 항목'에서 '용도지역·지역지구'를 선택해 ▶ 분석 실행을 누르세요.")
             r1, r2 = st.columns(2)
             with r1:
                 st.subheader("산줄기")
@@ -602,6 +616,8 @@ with tabs[2]:
                     p = P.maps.get(key)
                     if p and os.path.exists(p):
                         st.image(p, use_container_width=True)
+                    else:
+                        st.caption("아직 작성되지 않았습니다 — [▶ 지도 전체 작성] 또는 [도면 수정]의 [다시 그리기]")
                     with st.expander("도면 수정"):
                         a1, a2, a3 = st.columns(3)
                         stg["width_m"] = a1.number_input("폭(m)", value=float(stg.get("width_m", 3000)), step=100.0,
@@ -652,6 +668,9 @@ with tabs[3]:
             save("문구 생성")
             st.rerun()
         C = P.content
+        if not C.get("zoning") or (C["zoning"].get("national") or [""])[0].startswith("○ 확인 필요"):
+            from eia.rules.engine import zoning_content          # 이전 프로젝트: 분석이 있으면 문구를 채움
+            C["zoning"] = zoning_content((P.analysis or {}).get("landuse"))
         is_golf = P.project_type == "golf"
         with st.form("content"):
             st.subheader("표지·개요")
@@ -721,6 +740,18 @@ with tabs[3]:
                                                                        "20°이상", "총합계"]).T,
                                  use_container_width=True)
 
+            st.subheader("1. 용도지역 현황 (지역지구)")
+            if "landuse" not in (P.analysis or {}):
+                st.warning("② 종합분석에서 '용도지역·지역지구' 항목을 실행하면 자동으로 채워집니다.")
+            zc = C.get("zoning") or {"national": [], "other": []}
+            import hashlib, json      # 입력칸 이름에 내용을 넣어, 분석을 다시 돌려 문구가 바뀌면 새 칸으로 보이게 함(옛 화면 값 방지)
+            zh = hashlib.md5(json.dumps(zc, ensure_ascii=False).encode()).hexdigest()[:8]
+            zn = st.text_area("국계법에 따른 지역지구 — 한 줄 = 한 항목", lines_to_text(zc.get("national", [])),
+                              height=max(110, 30 * len(zc.get("national", [])) + 40), key=f"zn_nat_{zh}")
+            zo = st.text_area("다른 법령에 따른 지역지구 — 한 줄 = 한 항목 (예: ○ 임업용산지<산지관리법>)",
+                              lines_to_text(zc.get("other", [])),
+                              height=max(160, 30 * len(zc.get("other", [])) + 40), key=f"zn_oth_{zh}")
+
             st.subheader("지도 캡션")
             from eia.maps import maps_for
             caps = {k: st.text_input(MAP_TITLES.get(k, k), v, key=f"cap_{k}") for k, v in C["captions"].items()
@@ -747,6 +778,7 @@ with tabs[3]:
                 for key, df in solar.items():
                     C[key] = df.to_dict("records")
                 C["captions"].update(caps)
+                C["zoning"] = {"national": text_to_lines(zn), "other": text_to_lines(zo)}
                 save("문구 저장됨")
 
 # ====================================================================== ⑤ hwpx

@@ -47,6 +47,24 @@ def geocode(address: str, kind: str = "PARCEL") -> tuple[float, float] | None:
     return float(p["x"]), float(p["y"])
 
 
+MAX_FILTER_LEN = 1500          # 주소창(GET)에 실을 도형 글자 수 상한. 넘으면 414(Request-URI Too Long)
+
+
+def geom_filter(geom4326) -> str:
+    """대상지 도형을 geomFilter 문자열로. 꼭짓점이 많아 길어지면 단순화를 점점 세게 하고, 그래도 길면 사각 범위(BOX).
+    단순화한 도형은 '후보를 모으는 용도'이므로 호출한 쪽에서 실제 도형과 겹침을 다시 확인해야 한다."""
+    import shapely
+    for tol in (0.00001, 0.00003, 0.0001, 0.0003, 0.001):
+        g = geom4326.simplify(tol)
+        if g.is_empty or not g.is_valid:
+            continue
+        wkt = shapely.to_wkt(g, rounding_precision=6).replace(" ((", "((")
+        if len(wkt) <= MAX_FILTER_LEN:
+            return wkt
+    x0, y0, x1, y1 = geom4326.bounds
+    return f"BOX({x0:.6f},{y0:.6f},{x1:.6f},{y1:.6f})"
+
+
 def get_features(data: str, geom_filter: str, size: int = 1000, attr_filter: str | None = None) -> list[dict]:
     """데이터 API GetFeature (EPSG:4326 GeoJSON features). 페이지 자동 순회."""
     out, page = [], 1

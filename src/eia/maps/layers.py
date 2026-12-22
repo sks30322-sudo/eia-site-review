@@ -30,6 +30,7 @@ MAP_TITLES = {
     "water": "주변 수계",
     "census": "겨울철 조류 동시센서스",
     "landslide": "산사태위험지도",
+    "zoning": "용도지역 현황",
 }
 # 종횡비·기본 폭(m)·배경 — SKILL.md 규격
 SPEC = {
@@ -43,21 +44,23 @@ SPEC = {
     "water": dict(aspect=1.75, width_m=6000, layer="Base", alpha=0.8),
     "census": dict(aspect=1.75, width_m=9000, layer="Base", alpha=0.8),
     "landslide": dict(aspect=1.75, width_m=3000, layer="Base", alpha=0.6),
+    "zoning": dict(aspect=1.38, width_m=3000, layer="Base", alpha=1.0),
 }
 MAPS = list(MAP_TITLES)
 # 도면 그리는 방식이 바뀌면 올린다. 이보다 낮은 번호로 그린 도면은 hwpx 만들 때 자동으로 다시 그린다.
 # 2: 대상지 채움 제거·위치도 확대상자/주제도·산줄기 이격 화살표·5영급 표기 (v1.0.11)
-MAP_STYLE = 2
+MAP_STYLE = 2         # 용도지역도 추가(번호는 그대로: 옛 도면은 그대로 쓰고, 새 도면만 추가됨)
 # 지도 비율 = 검토서 그림 상자 비율 (생태자연도 한 쪽, 그 외 한 쪽 2개) — eia.layout
 from .. import layout as _layout  # noqa: E402
 
 for _k in SPEC:
     SPEC[_k]["aspect"] = _layout.aspect(_k)
+SPEC["zoning"]["aspect"] = _layout.ZONING_ASPECT
 # 사업 유형별 지도 (작성예시 구성)
 TYPE_MAPS = {
-    "golf": ["loc", "eco", "forest_type", "forest_age", "ridge", "slope", "basin", "water"],
-    "general": ["loc", "eco", "forest_type", "forest_age", "ridge", "slope", "basin", "water"],
-    "solar": ["eco", "forest_age", "landslide", "ridge", "census", "slope"],
+    "golf": ["loc", "zoning", "eco", "forest_type", "forest_age", "ridge", "slope", "basin", "water"],
+    "general": ["loc", "zoning", "eco", "forest_type", "forest_age", "ridge", "slope", "basin", "water"],
+    "solar": ["zoning", "eco", "forest_age", "landslide", "ridge", "census", "slope"],
 }
 
 
@@ -147,7 +150,7 @@ def format_percent(ratio) -> str:
 
 # 기본 폭 = max(SPEC 폭, 대상지 크기 × 배수)
 WIDTH_MULT = {"loc": 3.0, "eco": 1.6, "ridge": 2.1, "basin": 3, "water": 3, "census": 4,
-              "forest_type": 1.3, "forest_age": 1.3, "slope": 1.3}
+              "forest_type": 1.3, "forest_age": 1.3, "slope": 1.3, "zoning": 2.2}
 # 예전 버전의 기본 폭(폭, 배수). 이 값 그대로 저장된 프로젝트는 '직접 바꾸지 않은 것'으로 보고 새 기본 폭을 쓴다.
 OLD_DEFAULTS = {"basin": [(14000, 6), (9000, 4)], "ridge": [(5000, 2.6)],
                 "slope": [(3000, 1.6)], "forest_type": [(3000, 1.6)], "forest_age": [(3000, 1.6)]}
@@ -601,7 +604,65 @@ def map_landslide(ctx: Ctx, st: dict, cv: MapCanvas):
     cv.decorate(legend=leg, legend_title="산사태위험등급")
 
 
-FUNCS = dict(loc=map_loc, eco=map_eco, forest_type=map_forest_type, forest_age=map_forest_age,
+# ------------------------------------------------------------------ 용도지역
+# 토지이음 용도지역 도면과 비슷한 색 (이름에 든 말 → 색). 위에서부터 처음 맞는 것.
+ZONE_COL = [("전용주거", "#ffeb3b"), ("일반주거", "#fff176"), ("준주거", "#ffd54f"), ("주거", "#fff59d"),
+            ("중심상업", "#ef5350"), ("일반상업", "#f48fb1"), ("근린상업", "#f8bbd0"), ("유통상업", "#f06292"),
+            ("상업", "#f8a5c2"), ("전용공업", "#9575cd"), ("일반공업", "#b39ddb"), ("준공업", "#d1c4e9"),
+            ("공업", "#c5b3e6"), ("보전녹지", "#2e7d32"), ("생산녹지", "#c5e17a"), ("자연녹지", "#8fe05a"),
+            ("녹지", "#9ccc65"), ("계획관리", "#6fc3d1"), ("생산관리", "#a9d6ee"), ("보전관리", "#c7f0f0"),
+            ("관리", "#b2ebf2"), ("농림", "#b3f2a5"), ("자연환경보전", "#37a148")]
+
+
+def _zone_color(name: str) -> str:
+    return next((c for k, c in ZONE_COL if k in name), "#e0e0e0")
+
+
+def map_zoning(ctx: Ctx, st: dict, cv: MapCanvas):
+    """용도지역도(V-World 도시·관리·농림·자연환경보전) + 대상지 경계. 조회가 실패하면 예외."""
+    from shapely.geometry import shape
+    from .. import vworld
+    xmin, xmax, ymin, ymax = cv.extent
+    view = box(xmin, ymin, xmax, ymax)
+    x0, y0, x1, y1 = gisio.reproject(view, "EPSG:3857", "EPSG:4326").bounds
+    eb = _ebox(cv)
+    parcel_zone = ctx.pweb.buffer(max(ctx.size_m, 300) / cv.k * 0.15)
+    present: dict[str, str] = {}
+    labels = []
+    for layer in ("LT_C_UQ111", "LT_C_UQ112", "LT_C_UQ113", "LT_C_UQ114"):
+        for f in vworld.get_features(layer, f"BOX({x0},{y0},{x1},{y1})", size=1000):
+            name = (f.get("properties") or {}).get("uname")
+            if not name:
+                continue
+            g = gisio.reproject(shape(f["geometry"]), "EPSG:4326", "EPSG:3857")
+            if not g.is_valid:
+                g = g.buffer(0)
+            if not g.intersects(eb):
+                continue
+            col = _zone_color(name)
+            present[name] = col
+            cv.draw(g, facecolor=col, edgecolor="#6b7a6b", linewidth=0.8, alpha=1.0, zorder=5)
+            labels.append((name, g.intersection(eb)))
+    draw_parcel(cv, ctx.pweb)
+    area_min = (xmax - xmin) * (ymax - ymin) * 0.012
+    for name, g in sorted(labels, key=lambda t: -t[1].area):
+        if g.area < area_min:
+            continue
+        pt = label_point(g, parcel_zone)
+        if pt is None:
+            continue
+        t = cv.ax.text(pt.x, pt.y, name, fontsize=12, fontweight="bold", color="#1b3b1b", ha="center", va="center",
+                       zorder=30, path_effects=HALO)
+        t._fixed = True
+    order = [k for k, _ in ZONE_COL]
+    names = sorted(present, key=lambda n: next((i for i, k in enumerate(order) if k in n), 99))
+    h = [Patch(fc=present[n], ec="#6b7a6b", label=n) for n in names]
+    h.append(Patch(fc="none", ec="#e60000", lw=2, label="대상지"))
+    cv.decorate(legend=h, legend_title="용도지역",
+                legend_kw=dict(fontsize=12, title_fontsize=13, framealpha=1.0, edgecolor="black", fancybox=False))
+
+
+FUNCS = dict(zoning=map_zoning, loc=map_loc, eco=map_eco, forest_type=map_forest_type, forest_age=map_forest_age,
              ridge=map_ridge, slope=map_slope, basin=map_basin, water=map_water,
              census=map_census, landslide=map_landslide)
 

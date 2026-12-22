@@ -1,7 +1,7 @@
 """생태자연도 등급 비율.
 
 사용 원칙(사용자 지시 12-08): API를 최우선으로 쓰고, NAS shp는 API 서버가 응답하지 않을 때(5xx·시간 초과·
-연결 실패)나 API 키 파일이 없을 때만 쓴다. API가 오류 내용을 답하면 shp로 몰래 바꾸지 않고 오류를 알린다.
+연결 실패·원본 서버 APPLICATION_ERROR)나 API 키 파일이 없을 때만 쓴다. API가 오류 내용을 답하면 shp로 몰래 바꾸지 않고 오류를 알린다.
 
 1순위: 국립생태원 생태자연도 WFS API (공공데이터포털, EcologyzmpService/wfs/getEcologyzmpWFS, EPSG:5186)
        1·2등급과 별도관리지역(9)을 조회하고 나머지는 '3등급(등급 미부여지 포함)'으로 계산한다.
@@ -118,6 +118,11 @@ def _request(bbox, grade):
                 _mark_down(f"응답 시간 초과({TIMEOUT}초)")
             if last:
                 _mark_down(f"연결 실패: {type(reason).__name__}")
+            time.sleep(RETRY_WAIT)
+            continue
+        if b"APPLICATION_ERROR" in data[:800]:       # 게이트웨이는 통과했지만 원본 서버가 내부 오류 → 서버 장애
+            if last:
+                _mark_down("원본 서버 내부 오류(APPLICATION_ERROR)")
             time.sleep(RETRY_WAIT)
             continue
         if b"FeatureCollection" not in data[:600]:   # 서버가 오류 내용을 답함 → shp로 바꾸지 않고 알림

@@ -13,7 +13,7 @@ MIN_SHARE = 0.03                         # 3% 미만 조각은 쓰지 않는다
 def lookup(parcel4326) -> list[dict]:
     """[{name, area_m2, pct}] 면적 큰 순. 조회 오류는 예외, 자료가 없으면 빈 목록."""
     site = gisio.reproject(parcel4326, "EPSG:4326", gisio.WORK_CRS)
-    wkt = shapely.to_wkt(parcel4326.simplify(0.00001), rounding_precision=6).replace(" ((", "((")
+    wkt = vworld.geom_filter(parcel4326)
     area: dict[str, float] = {}
     for layer in LAYERS:
         for f in vworld.get_features(layer, wkt, size=100):

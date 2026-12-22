@@ -285,6 +285,31 @@ def _near(e, m=NEAR) -> bool:
 
 
 # ------------------------------------------------------------------ 메인
+def zoning_content(lu: dict | None) -> dict:
+    """'1. 용도지역 현황' 표 문구. 국계법 / 다른 법령 각각 한 줄 = 한 항목."""
+    if not lu or lu.get("error") or not (lu.get("national") or lu.get("other")):
+        why = "조회 실패" if lu and lu.get("error") else "분석 필요"
+        return {"national": [f"○ 확인 필요 (용도지역·지역지구 {why})"], "other": ["○ 확인 필요"]}
+    nat = [f"○ {n}" for n in lu.get("national") or []] or ["○ 해당없음"]
+    oth = [f"○ {o['name']}" + (f"<{o['law']}>" if o.get("law") else "") for o in lu.get("other") or []] or ["○ 해당없음"]
+    return {"national": nat, "other": oth}
+
+
+def zoning_sentence(lu: dict | None) -> str:
+    """종합분석용 한 줄: 「국계법」상 용도지역과 다른 법령의 지역지구 요약. 자료가 없으면 빈 문자열."""
+    if not lu or lu.get("error"):
+        return ""
+    zones = [n for n in lu.get("national") or [] if n.endswith("지역") and n != "도시지역"]
+    others = [o["name"] for o in lu.get("other") or []]
+    if not zones and not others:
+        return ""
+    txt = f"「국계법」상 용도지역은 {', '.join(zones)}" if zones else "「국계법」상 용도지역 확인 필요"
+    if others:
+        txt += f"이며, {', '.join(others[:2])}{' 등' if len(others) > 2 else ''}" + \
+               (f" 등 {len(others)}건" if len(others) > 2 else "") + "의 다른 법령상 지역지구가 지정되어 있음"
+    return txt
+
+
 def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
     """info: {address, area_m2, zoning, date, project_type}, a: analysis dict, manual: 수동 입력값."""
     m = manual or {}
@@ -584,6 +609,7 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
         "check3": check3 + ([{"label": "재해의 발생 우려", "value": landslide_check(a.get("landslide"))}]
                             if ptype == "solar" else []),
         "captions": cap,
+        "zoning": zoning_content(a.get("landuse")),
     }
     if ptype == "golf":
         out.update({
@@ -601,6 +627,9 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
     policy = [f" ․ 대상지 내에 {v['title']}({v.get('name') or '-'})이(가) 위치함" for v in policy_hits]
     if special_in:
         policy.append(f" ․ {special_in[0]['label']} 내 위치")
+    zs = zoning_sentence(a.get("landuse"))
+    if zs:
+        policy.insert(0, f" ․ {zs}")
     if ptype == "solar":
         policy.insert(0, f" ․ 본 사업대상지는 총 {area:,.0f}㎡이며, 용도지역은 {zoning}임")
         if fpro.get("inside"):

@@ -19,6 +19,10 @@ LOC_H = BODY_H - HEAD - SAFE                                # 위치도 (캡션 
 HALF_H = (BODY_H - 2 * (HEAD + CAP) - GAP - SAFE) // 2      # 한 쪽 2개
 
 
+ZONING_H = 33000                                            # 용도지역 현황 쪽의 도면 칸 높이 (예시 양식 실측)
+ZONING_ASPECT = BOX_W / ZONING_H
+
+
 def box_h(key: str) -> int:
     return {"eco": FULL_H, "loc": LOC_H}.get(key, HALF_H)
 

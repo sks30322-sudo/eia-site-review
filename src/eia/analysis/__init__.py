@@ -8,6 +8,7 @@ from ..parcel import to_work
 
 STEPS = [
     ("eco", "생태자연도"),
+    ("landuse", "용도지역·지역지구"),
     ("ridge", "산줄기"),
     ("basin", "수질오염총량 단위유역"),
     ("protect", "보호지역 이격거리"),
@@ -21,8 +22,8 @@ STEPS = [
 
 def run(parcel4326, steps=None, progress=None, prev: dict | None = None, opts: dict | None = None) -> dict:
     """steps: 실행할 항목 키 목록(None이면 전체). prev의 다른 항목은 유지."""
-    from . import basin, eco, flow, forest, landslide, protect, ridge, slope, water
-    mods = dict(eco=eco, ridge=ridge, basin=basin, protect=protect, water=water, flow=flow, forest=forest,
+    from . import basin, eco, flow, forest, landslide, landuse, protect, ridge, slope, water
+    mods = dict(eco=eco, landuse=landuse, ridge=ridge, basin=basin, protect=protect, water=water, flow=flow, forest=forest,
                 slope=slope, landslide=landslide)
     p = to_work(parcel4326)
     out = dict(prev or {})

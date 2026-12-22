@@ -79,3 +79,15 @@ def test_api_error_does_not_use_shp(monkeypatch):
     from shapely.geometry import box
     with pytest.raises(RuntimeError):
         eco.load_grades(box(0, 0, 10, 10), 100)
+
+
+def test_application_error_is_server_down(monkeypatch):
+    class R:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return b'<ows:ExceptionReport><ows:Exception><ows:ExceptionText>APPLICATION_ERROR</ows:ExceptionText>'
+    calls = []
+    monkeypatch.setattr(eco.urllib.request, "urlopen", lambda url, timeout=None: calls.append(url) or R())
+    with pytest.raises(eco.ApiDown):
+        eco._request((0, 0, 1, 1), "1")
+    assert len(calls) == 2

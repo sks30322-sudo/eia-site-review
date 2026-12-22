@@ -450,6 +450,159 @@ class HwpxReport:
             j -= 1
         self.kids = list(self.root)
 
+    # ------------------------------------------------------------ 1. 용도지역 현황
+    ZONING_HEAD = "1. 용도지역 현황"
+
+    def _bullet_style(self):
+        """'중점검토' 표 값 칸의 '○ ' 문단 서식 (paraPrIDRef, charPrIDRef). 없으면 None."""
+        try:
+            t, _ = self.tbl_after("check1")
+        except KeyError:
+            return None
+        for r, c, tc in self.cells(t):
+            for q in tc.iter(HP + "p"):
+                if txt(q).strip().startswith("○") and q.find(HP + "run") is not None:
+                    return q.get("paraPrIDRef"), q.find(HP + "run").get("charPrIDRef")
+        return None
+
+    def _insert_zoning_block(self, at: int):
+        """양식 자신의 제목 문단과 '검토대상지의 개요' 표를 복제해 '1. 용도지역 현황' 제목+표(그림 행 포함)를 만든다.
+        양식마다 글꼴·음영 번호가 달라서 다른 양식의 서식을 가져오지 않고 같은 양식의 것을 쓴다."""
+        head = copy.deepcopy(self.kids[at])
+        self.set_p_text(head, self.ZONING_HEAD)
+        head.set("pageBreak", "1")
+        src = next(k for k in self.kids if next(k.iter(HP + "tbl"), None) is not None and "위 치" in txt(k)
+                   and next(k.iter(HP + "tbl")).get("colCnt") == "2")
+        body = copy.deepcopy(src)
+        tbl = next(body.iter(HP + "tbl"))
+        for e in body.iter(HP + "tbl", HP + "pic"):
+            e.set("id", str(random.randint(10 ** 9, 2 * 10 ** 9)))
+        trs = tbl.findall(HP + "tr")
+        while len(trs) > 3:                                       # 위치·규모(·용도지역) 중 두 행만 쓴다
+            tbl.remove(trs.pop(-1))
+        last = copy.deepcopy(trs[-1])                             # 그림 행: 값 칸을 두 칸 폭으로
+        tcs = last.findall(HP + "tc")
+        last.remove(tcs[0])
+        tc = tcs[1]
+        width = sum(int(t.find(HP + "cellSz").get("width")) for t in tcs)
+        tc.find(HP + "cellAddr").set("colAddr", "0")
+        tc.find(HP + "cellAddr").set("rowAddr", "3")
+        tc.find(HP + "cellSpan").set("colSpan", "2")
+        tc.find(HP + "cellSz").set("width", str(width))
+        sub = tc.find(HP + "subList")
+        for extra in sub.findall(HP + "p")[1:]:
+            sub.remove(extra)
+        tbl.append(last)
+        tbl.set("rowCnt", "4")
+        rows = tbl.findall(HP + "tr")
+        for r, tr in enumerate(rows[:3]):                         # 주소 행 번호 정리
+            for t in tr.findall(HP + "tc"):
+                t.find(HP + "cellAddr").set("rowAddr", str(r))
+        # 제목·표 머리글
+        cells = {(int(t.find(HP + "cellAddr").get("rowAddr")), int(t.find(HP + "cellAddr").get("colAddr"))): t
+                 for t in tbl.iter(HP + "tc")}
+        for key, lines in (((0, 0), ["구  분"]), ((0, 1), ["관 련 내 용"]),
+                           ((1, 0), ["국계법에 따른", "지역지구"]), ((2, 0), ["다른 법령에 따른", "지역지구"]),
+                           ((1, 1), [""]), ((2, 1), [""])):
+            tcx = cells[key]
+            ps = tcx.find(HP + "subList").findall(HP + "p")
+            while len(ps) < len(lines):
+                ps[-1].addnext(copy.deepcopy(ps[-1]))
+                ps = tcx.find(HP + "subList").findall(HP + "p")
+            for q in ps[len(lines):]:
+                q.getparent().remove(q)
+            for q, ln in zip(ps, lines):
+                self.set_p_text(q, ln)
+            if key[1] == 0 and key[0] > 0:                        # 라벨 칸: 균등배분 대신 머리글과 같은 가운데 정렬
+                hp = cells[(0, 0)].find(HP + "subList").find(HP + "p").get("paraPrIDRef")
+                for q in ps:
+                    q.set("paraPrIDRef", hp)
+        anchor = self.kids[at]
+        anchor.addprevious(head)
+        anchor.addprevious(body)
+        for k in self.kids[at:]:                                  # 번호 제목 +1 (1.→2. …)
+            m = re.match(r"(\s*)(\d)(\.\s.*)", txt(k), re.S)
+            if m and k.get("styleIDRef") == "17":
+                self.set_p_text(k, f"{m.group(1)}{int(m.group(2)) + 1}{m.group(3)}")
+
+    def add_zoning(self, zc: dict, jpg: str | None, donor):
+        """'1. 용도지역 현황' 표를 채운다. 양식에 없으면(골프장 양식) 위치도 다음, '1. 중점검토' 앞에 끼워 넣고
+        뒤의 번호 제목(1.→2. …)을 하나씩 올린다. donor: 그림 문단(양식에 그림 칸이 없을 때 복제)."""
+        try:
+            hi = self.find(self.ZONING_HEAD)
+        except KeyError:
+            try:
+                at = next(i for i, k in enumerate(self.kids)
+                          if re.match(r"\s*1\.\s*중점검토", txt(k)) and k.get("styleIDRef") == "17")
+            except StopIteration:
+                self.warnings.append("용도지역 현황: 끼워 넣을 위치('1. 중점검토')를 양식에서 찾지 못함")
+                return
+            self._insert_zoning_block(at)
+            self.kids = list(self.root)
+            hi = self.find(self.ZONING_HEAD)
+        head = self.kids[hi]
+        tbl = next(t for k in self.kids[hi + 1:hi + 3] for t in k.iter(HP + "tbl"))
+        rows = {}
+        for r, c, tc in self.cells(tbl):
+            if c == 0 and "국계법" in txt(tc):
+                rows["nat"] = r
+            elif c == 0 and "다른 법령" in txt(tc):
+                rows["oth"] = r
+        if len(rows) < 2:
+            self.warnings.append("용도지역 현황: 표에서 '국계법'·'다른 법령' 행을 찾지 못함")
+            return
+        self.set_cell(tbl, rows["nat"], 1, zc.get("national") or ["○ 해당없음"])
+        self.set_cell(tbl, rows["oth"], 1, zc.get("other") or ["○ 해당없음"])
+        st = self._bullet_style()
+        if st:                                                    # 중점검토 표의 '○ ' 문단 글꼴·정렬(양쪽 맞춤·내어쓰기)
+            for r in (rows["nat"], rows["oth"]):
+                for q in self.cell(tbl, r, 1).iter(HP + "p"):
+                    q.set("paraPrIDRef", st[0])
+                    for run in q.findall(HP + "run"):
+                        run.set("charPrIDRef", st[1])
+        pr = max(r for r, _, _ in self.cells(tbl))                    # 그림 행 = 마지막 행
+        for r in (rows["nat"], rows["oth"]):                          # 예시 양식의 큰 행 높이 대신 내용만큼
+            need = max(self._cell_need(t2, tbl) for rr, c, t2 in self.cells(tbl) if rr == r)
+            for rr, c, t2 in self.cells(tbl):
+                if rr == r:
+                    t2.find(HP + "cellSz").set("height", str(need))
+        tc = self.cell(tbl, pr, 0)
+        if not jpg or not os.path.exists(jpg):
+            self.warnings.append("지도 없음: zoning")
+            return
+        pic = next(tc.iter(HP + "pic"), None)
+        if pic is None:
+            if donor is None:
+                self.warnings.append("zoning: 그림 자리 없음")
+                return
+            newp = copy.deepcopy(donor)
+            pic = next(newp.iter(HP + "pic"))
+            pic.set("id", str(random.randint(10 ** 9, 2 * 10 ** 9)))
+            pic.set("instid", str(random.randint(10 ** 8, 10 ** 9)))
+            p0 = tc.find(".//" + HP + "p")
+            p0.addprevious(newp)
+            p0.getparent().remove(p0)
+        else:
+            for extra in list(tc.iter(HP + "pic"))[1:]:
+                extra.getparent().remove(extra)
+        top = 0
+        for r in range(pr):                                           # 그림 위 행들의 높이
+            top += max(max(int(t2.find(HP + "cellSz").get("height")), self._cell_need(t2, tbl))
+                       for rr, c, t2 in self.cells(tbl) if rr == r)
+        avail = layout.BODY_H - self._kid_height(head) - top - layout.FUDGE - layout.SAFE
+        ht_ = max(12000, min(layout.ZONING_H, avail))
+        if avail < 20000:
+            self.warnings.append(f"용도지역 현황: 지역지구 줄이 많아 지도 칸이 작아졌습니다({avail // 283}mm). 문구를 줄이세요")
+        mar = tc.find(HP + "cellMargin")
+        if mar is not None:
+            for a in ("left", "right", "top", "bottom"):
+                mar.set(a, "0")
+        box_w = int(tc.find(HP + "cellSz").get("width"))
+        ht = self.retarget_pic(pic, jpg, box_w, ht_)
+        self.pic_paras.append((pic.getparent().getparent(), ht))
+        tc.find(HP + "cellSz").set("height", str(ht))
+        self._fix_tbl_height(tbl)
+
     def pic_para(self, anchor):
         tbl, _ = self.tbl_after(*anchor)
         pic = next(tbl.iter(HP + "pic"), None)
@@ -962,6 +1115,8 @@ def build(template, content: dict, images: dict, out, project_type: str = "golf"
             d.set_page_break(anchor, key in starts)
             # 제목 앞 빈 문단 제거: 제목과 그림이 갈라지거나, 빈 줄만 넘어가 빈 쪽이 생기는 것 방지
             d.prune_empty_before(anchor)
+    d.add_zoning(c.get("zoning") or {"national": ["○ 확인 필요 (분석 필요)"], "other": ["○ 확인 필요"]},
+                 images.get("zoning"), donor)
     prv = c["title"][0] + "\n환경입지검토서\n" + c["date"] + "\n"
     import json as _json
     return d.save(out, prv, tokens, exclude=_json.dumps(c, ensure_ascii=False))
