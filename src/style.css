@@ -53,7 +53,7 @@
 .st-key-panel_map { padding: 0; overflow: hidden; }
 .st-key-panel_map iframe { display: block; }
 .st-key-panel_empty { margin-top: 72px; }
-.st-key-panel_info button[data-testid^="stBaseButton"] { padding: 0 6px; min-width: 52px; }
+.st-key-panel_info button[data-testid^="stBaseButton"], [data-testid="stSidebar"] button[data-testid^="stBaseButton"] { padding: 0 6px; min-width: 52px; }
 [data-testid="stMain"] [data-testid="stForm"] { background: #fff; border: 0; border-radius: 12px; box-shadow: var(--shadow); padding: 20px; }
 [data-testid="stMain"] [data-testid="stExpander"] details,
 [data-testid="stMain"] [data-testid="stDataFrame"] { background: #fff; }

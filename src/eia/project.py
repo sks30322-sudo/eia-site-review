@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -73,6 +74,24 @@ class Project:
         return pj
 
     @staticmethod
-    def list_sites() -> list[str]:
-        root = config.output_dir()
-        return sorted(p.parent.name for p in root.glob("*/project.json"))
+    def exists(site: str) -> bool:
+        return (config.output_dir(site) / "project.json").is_file()
+
+    @staticmethod
+    def list_sites(hidden: bool = False) -> list[str]:
+        """저장 위치의 프로젝트 목록. hidden=True 면 목록에서 삭제한 것만."""
+        off = set(config.settings().get("hidden_projects") or [])
+        return sorted(p.parent.name for p in config.output_dir().glob("*/project.json")
+                      if (_key(p.parent.name) in off) == hidden)
+
+    @staticmethod
+    def set_hidden(site: str, hidden: bool) -> None:
+        """목록에서만 빼거나 다시 넣는다. 작업 폴더와 파일은 건드리지 않고 이 PC 설정에만 기록."""
+        off = set(config.settings().get("hidden_projects") or [])
+        new = off | {_key(site)} if hidden else off - {_key(site)}
+        if new != off:
+            config.save_settings({"hidden_projects": sorted(new)})
+
+
+def _key(site: str) -> str:
+    return os.path.normcase(os.path.abspath(config.output_dir(site)))

@@ -16,7 +16,7 @@ from pathlib import Path
 from lxml import etree
 from PIL import Image
 
-from .. import layout
+from .. import config, layout
 from .fit import RATIO_STEPS, SPACING_STEPS, Fitter
 
 NS_HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
@@ -27,6 +27,7 @@ HC = "{%s}" % NS_HC
 HH = "{%s}" % NS_HH
 
 BLACK, RED = "#000000", "#FF0000"
+OUTER_LINE = "0.4 mm"                       # 표 바깥 선 굵기 (작성예시 기준)
 # 붉은 글씨로 강조할 문구: '확인 필요'가 들어간 구절(앞쪽 쉼표·괄호·콜론 이후부터 '필요'까지)
 EMPH = re.compile(r"확인\s*필요")
 EMPH_DELIMS = ",(:)（）"
@@ -133,6 +134,7 @@ class HwpxReport:
         self.header = etree.fromstring(self.z.read("Contents/header.xml"))
         self._charprs = {e.get("id"): e for e in self.header.iter(HH + "charPr")}
         self._color_cache: dict[tuple, str] = {}
+        self._border_cache: dict[tuple, str] = {}
         self.header_changed = False
         self.fit_targets: list = []           # 한 쪽에 맞출 표
         self.summary_tables: list = []        # 1쪽(개요·종합분석·입지검토 종합)에 모을 표
@@ -295,7 +297,47 @@ class HwpxReport:
         tbl.set("rowCnt", str(len(rows)))
         for n, (tr, val) in enumerate(rows):
             self.set_cell(tbl, n, 0, val)
+        self.unify_borders(tbl, inner="0.1 mm")
         self._fix_tbl_height(tbl)
+
+    # ------------------------------------------------------------ 선 굵기
+    def border_id(self, bid: str, widths: dict) -> str:
+        """테두리 모양 bid 에서 widths={'left': '0.4 mm', …} 만 바꾼 테두리 모양 id (없으면 복제해 추가)."""
+        fills = {e.get("id"): e for e in self.header.iter(HH + "borderFill")}
+        base = fills[bid]
+        todo = {k: w for k, w in widths.items()
+                if (base.find(f"{HH}{k}Border").get("type"), base.find(f"{HH}{k}Border").get("width")) != ("SOLID", w)}
+        if not todo:
+            return bid
+        key = (bid, tuple(sorted(todo.items())))
+        if key not in self._border_cache:
+            new = copy.deepcopy(base)
+            nid = str(max(int(i) for i in fills) + 1)
+            new.set("id", nid)
+            for k, w in todo.items():
+                e = new.find(f"{HH}{k}Border")
+                e.set("type", "SOLID")
+                e.set("width", w)
+            props = base.getparent()
+            props.append(new)
+            props.set("itemCnt", str(len(props.findall(HH + "borderFill"))))
+            self._border_cache[key] = nid
+            self.header_changed = True
+        return self._border_cache[key]
+
+    def unify_borders(self, tbl, inner: str, outer: str = OUTER_LINE, head: str | None = None):
+        """바깥 선은 outer, 안쪽 선은 모두 inner 로 통일한다. head = 머리글 행(0행) 아래 선만 따로 지정."""
+        rows, cols = int(tbl.get("rowCnt")), int(tbl.get("colCnt"))
+        for r, c, tc in self.cells(tbl):
+            sp = tc.find(HP + "cellSpan")
+            r2, c2 = r + int(sp.get("rowSpan")), c + int(sp.get("colSpan"))
+            w = {"left": outer if c == 0 else inner, "right": outer if c2 == cols else inner,
+                 "top": outer if r == 0 else inner, "bottom": outer if r2 == rows else inner}
+            if head and r == 1:
+                w["top"] = head
+            if head and r2 == 1:
+                w["bottom"] = head
+            tc.set("borderFillIDRef", self.border_id(tc.get("borderFillIDRef"), w))
 
     # ------------------------------------------------------------ 그림
     def _new_img_id(self) -> str:
@@ -517,6 +559,7 @@ class HwpxReport:
                 hp = cells[(0, 0)].find(HP + "subList").find(HP + "p").get("paraPrIDRef")
                 for q in ps:
                     q.set("paraPrIDRef", hp)
+        self.unify_borders(tbl, inner="0.12 mm", head="0.5 mm")   # 개요 표와 같은 굵기 (머리글 아래 0.5)
         anchor = self.kids[at]
         anchor.addprevious(head)
         anchor.addprevious(body)
@@ -525,9 +568,10 @@ class HwpxReport:
             if m and k.get("styleIDRef") == "17":
                 self.set_p_text(k, f"{m.group(1)}{int(m.group(2)) + 1}{m.group(3)}")
 
-    def add_zoning(self, zc: dict, jpg: str | None, donor):
+    def add_zoning(self, zc: dict, jpg: str | None, donor, redraw=None):
         """'1. 용도지역 현황' 표를 채운다. 양식에 없으면(골프장 양식) 위치도 다음, '1. 중점검토' 앞에 끼워 넣고
-        뒤의 번호 제목(1.→2. …)을 하나씩 올린다. donor: 그림 문단(양식에 그림 칸이 없을 때 복제)."""
+        뒤의 번호 제목(1.→2. …)을 하나씩 올린다. donor: 그림 문단(양식에 그림 칸이 없을 때 복제).
+        redraw(비율) → 새 지도 경로: 칸 높이가 지역지구 줄 수에 따라 달라지므로, 비율이 다르면 자르지 않고 다시 그린다."""
         try:
             hi = self.find(self.ZONING_HEAD)
         except KeyError:
@@ -598,6 +642,14 @@ class HwpxReport:
             for a in ("left", "right", "top", "bottom"):
                 mar.set(a, "0")
         box_w = int(tc.find(HP + "cellSz").get("width"))
+        with Image.open(jpg) as im:
+            ratio = im.width / im.height
+        if redraw and abs(ratio / (box_w / ht_) - 1) > 0.02:
+            try:
+                jpg = redraw(box_w / ht_)
+            except Exception as e:
+                self.warnings.append("용도지역도를 칸 크기에 맞춰 다시 그리지 못해 지도 가장자리(방위표·범례)가 잘렸을 수 있습니다: "
+                                     + config.mask(str(e))[:120])
         ht = self.retarget_pic(pic, jpg, box_w, ht_)
         self.pic_paras.append((pic.getparent().getparent(), ht))
         tc.find(HP + "cellSz").set("height", str(ht))
@@ -840,8 +892,7 @@ class HwpxReport:
         if not last:
             return
         bottom = int(last[-1].get("vertpos")) + int(last[-1].get("vertsize"))      # 양식의 표지 맨 아래
-        now_h = int(tbl.find(HP + "sz").get("height"))                          # 줄 배치 보정 뒤 높이
-        growth = max(sum(fx.natural_rows(tbl)) - base_need, now_h - base_h, 0)
+        growth = max(sum(fx.natural_rows(tbl)) - base_need, 0)
         cells = tbl.findall(f"{HP}tr/{HP}tc")
         if len(cells) == 1:
             cells[0].find(HP + "cellSz").set("height", str(base_h + growth))
@@ -930,11 +981,27 @@ class HwpxReport:
                 self.fit_log.append(f"'{name}' 표: 줄간격 {cap[0]}%" + (f", 장평 {cap[1]}%" if cap[1] else ""))
             self._drop_linesegs([kids[idx]])
 
+    def fit_titles(self, fx):
+        """표지 대상지명과 번호 제목(1. 2. …)은 한 줄에: 넘칠 때만 글자 폭을 좁힌다."""
+        if self.cover_base:
+            tc = self.cell(self.cover_base[0], 0, 0)
+            p = tc.find(HP + "subList").find(HP + "p")
+            w = int(tc.find(HP + "cellSz").get("width")) - fx._margins(tc, self.cover_base[0])[0]
+            if not fx.one_line(p, w):
+                self.warnings.append("표지 대상지명이 길어 두 줄로 나올 수 있음 — ④에서 표지 제목을 줄여 주세요")
+        for k in self.root:
+            if re.match(r"\s*\d\.\s", txt(k)) and next(k.iter(HP + "tbl"), None) is None:
+                fx.one_line(k, layout.TEXT_W, min_size=100)
+
     def fit_pages(self):
         fx = Fitter(self)
+        # _relayout 의 줄 위치는 글자 수로 어림한 값이라 한글이 그대로 쓰면 줄이 일찍 끊긴다. 본문 문단은 여기서 지운다
+        self._drop_linesegs([p for p in self.modified if p.getparent() is self.root])
+        self.fit_titles(fx)
         self.fit_cover(fx)
         self.fit_summary(fx)
         self.fit_tables(fx)
+        self._drop_linesegs(self.modified)                        # 표 안 문단도 한글이 다시 배치하게 한다
 
     # ------------------------------------------------------------ 저장
     def save(self, out: str | Path, preview_text: str = "", tokens: set | None = None, exclude: str = "") -> dict:
@@ -1013,7 +1080,7 @@ def check_writable(out) -> None:
 REVIEW_KEYS = (("환경보전시책", "policy"), ("자연환경", "nature"), ("상수원", "water"), ("기타", "etc"))
 
 
-def build(template, content: dict, images: dict, out, project_type: str = "golf") -> dict:
+def build(template, content: dict, images: dict, out, project_type: str = "golf", redraw_zoning=None) -> dict:
     """content: rules.engine이 만든(그리고 사용자가 편집한) 문구, images: {map_key: jpg}.
     project_type 별 양식(작성예시) 구성은 PROFILES 참조."""
     prof = PROFILES.get(project_type, PROFILES["golf"])
@@ -1116,7 +1183,7 @@ def build(template, content: dict, images: dict, out, project_type: str = "golf"
             # 제목 앞 빈 문단 제거: 제목과 그림이 갈라지거나, 빈 줄만 넘어가 빈 쪽이 생기는 것 방지
             d.prune_empty_before(anchor)
     d.add_zoning(c.get("zoning") or {"national": ["○ 확인 필요 (분석 필요)"], "other": ["○ 확인 필요"]},
-                 images.get("zoning"), donor)
+                 images.get("zoning"), donor, redraw_zoning)
     prv = c["title"][0] + "\n환경입지검토서\n" + c["date"] + "\n"
     import json as _json
     return d.save(out, prv, tokens, exclude=_json.dumps(c, ensure_ascii=False))

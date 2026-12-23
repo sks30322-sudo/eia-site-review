@@ -222,6 +222,22 @@ def pj() -> Project | None:
     return st.session_state.get("pj")
 
 
+def open_project(p: Project):
+    """프로젝트를 연다. 열 때마다 번호를 올려 입력칸 이름을 바꾸므로 이전 프로젝트의 입력값이 남지 않는다(wkey)."""
+    st.session_state["pj"] = p
+    st.session_state["open_no"] = st.session_state.get("open_no", 0) + 1
+    for k in ("build_res", "pages", "pdf"):              # ⑤의 결과·미리보기도 이전 프로젝트 것
+        st.session_state.pop(k, None)
+
+
+def wkey(name: str, value=None) -> str:
+    """입력칸 이름. 이름이 같으면 화면이 옛 값을 유지하므로, 프로젝트를 새로 열거나 value(저장된 문구)가 바뀌면 달라지게 한다."""
+    import hashlib
+    import json
+    tail = "" if value is None else "_" + hashlib.md5(json.dumps(value, ensure_ascii=False, default=str).encode()).hexdigest()[:8]
+    return f"{name}_{st.session_state.get('open_no', 0)}{tail}"
+
+
 def save(msg: str | None = None):
     pj().save()
     if msg:
@@ -300,19 +316,43 @@ with st.sidebar:
         if sites:
             cur = pj().site if pj() else None
             sel = st.selectbox("대상지", sites, index=sites.index(cur) if cur in sites else 0)
-            if st.button("불러오기", use_container_width=True) or (pj() is None):
-                st.session_state["pj"] = Project.load(sel)
+            b1, b2 = st.columns(2)
+            if b2.button("목록에서 삭제", use_container_width=True, key="hide_site",
+                         help="목록에서만 뺍니다. 작업 폴더와 파일은 그대로 남습니다."):
+                Project.set_hidden(sel, True)
+                if pj() and pj().site == sel:
+                    for k in ("pj", "build_res", "pages", "pdf"):
+                        st.session_state.pop(k, None)
+                st.toast(f"'{sel}'을(를) 목록에서 삭제했습니다. 작업 폴더는 그대로 있습니다.")
+                st.rerun()
+            if b1.button("불러오기", use_container_width=True) or (pj() is None):
+                open_project(Project.load(sel))
                 st.rerun()
         else:
             st.info("저장된 프로젝트가 없습니다.")
+        gone = Project.list_sites(hidden=True)
+        if gone:
+            with st.expander(f"목록에서 삭제한 프로젝트 ({len(gone)})"):
+                back = st.selectbox("대상지", gone, key="hidden_pick", label_visibility="collapsed")
+                if st.button("다시 표시", use_container_width=True, key="unhide_site"):
+                    Project.set_hidden(back, False)
+                    st.rerun()
     else:
         name = st.text_input("대상지명(결과 폴더명)", placeholder="예: ○○군 ○○면 ○○리")
         if name.strip():
             st.caption(f"저장 위치: `{config.output_dir(name.strip())}`")
-        if st.button("만들기", type="primary", use_container_width=True, disabled=not name.strip()):
+        old = bool(name.strip()) and Project.exists(name.strip())
+        if old:
+            st.info("같은 이름의 작업 폴더가 이미 있습니다. 덮어쓰지 않고 기존 프로젝트를 불러옵니다.")
+        if st.button("기존 프로젝트 불러오기" if old else "만들기", type="primary", use_container_width=True,
+                     disabled=not name.strip(), key="make_site"):
+            if old:
+                Project.set_hidden(name.strip(), False)
+                open_project(Project.load(name.strip()))
+                st.rerun()
             p = Project(site=name.strip(), project_type=st.session_state.get("ptype_new", "general"),
                         date=dt.date.today().strftime("%Y. %m").replace(". 0", ". "))
-            st.session_state["pj"] = p
+            open_project(p)
             p.save()
             st.rerun()
     st.divider()
@@ -633,16 +673,16 @@ with tabs[2]:
                     with st.expander("도면 수정"):
                         a1, a2, a3 = st.columns(3)
                         stg["width_m"] = a1.number_input("폭(m)", value=float(stg.get("width_m", 3000)), step=100.0,
-                                                         key=f"w_{key}")
+                                                         key=wkey(f"w_{key}"))
                         stg["shift_x"] = a2.number_input("동서 이동(m)", value=float(stg.get("shift_x", 0)),
-                                                         step=50.0, key=f"sx_{key}")
+                                                         step=50.0, key=wkey(f"sx_{key}"))
                         stg["shift_y"] = a3.number_input("남북 이동(m)", value=float(stg.get("shift_y", 0)),
-                                                         step=50.0, key=f"sy_{key}")
+                                                         step=50.0, key=wkey(f"sy_{key}"))
                         b1, b2 = st.columns(2)
                         bad = False
-                        for box, label, name, wkey in ((b1, "설명상자 좌우 이동(%)", "callout_dx", f"dx_{key}"),
-                                                       (b2, "설명상자 상하 이동(%)", "callout_dy", f"dy_{key}")):
-                            raw = box.text_input(label, format_percent(stg.get(name)), key=wkey,
+                        for box, label, name, wk in ((b1, "설명상자 좌우 이동(%)", "callout_dx", wkey(f"dx_{key}")),
+                                                       (b2, "설명상자 상하 이동(%)", "callout_dy", wkey(f"dy_{key}"))):
+                            raw = box.text_input(label, format_percent(stg.get(name)), key=wk,
                                                  placeholder="예: 20 또는 -20")
                             try:
                                 stg[name] = parse_percent(raw)
@@ -687,18 +727,20 @@ with tabs[3]:
         with st.form("content"):
             st.subheader("표지·개요")
             f1, f2 = st.columns(2)
-            t1 = f1.text_input("표지 제목", C["title"][0])
-            dte = f2.text_input("작성년월", C["date"])
-            o1 = f1.text_input("위치", C["overview"].get("위치", ""))
-            o2 = f2.text_input("규모", C["overview"].get("규모", ""))
-            o3 = None if is_golf else f1.text_input("용도지역", C["overview"].get("용도지역", ""))
+            t1 = f1.text_input("표지 제목", C["title"][0], key=wkey("title", C["title"][0]))
+            dte = f2.text_input("작성년월", C["date"], key=wkey("cdate", C["date"]))
+            o1 = f1.text_input("위치", C["overview"].get("위치", ""), key=wkey("ov1", C["overview"]))
+            o2 = f2.text_input("규모", C["overview"].get("규모", ""), key=wkey("ov2", C["overview"]))
+            o3 = None if is_golf else f1.text_input("용도지역", C["overview"].get("용도지역", ""),
+                                                      key=wkey("ov3", C["overview"]))
 
             box_txt, review = None, {}
             if is_golf:
                 st.subheader("주요 환경검토 내용 및 종합분석")
                 st.caption("블록마다 첫 줄은 ○ 제목, 다음 줄부터 본문. 블록 사이는 빈 줄로 구분")
                 box_txt = st.text_area("종합분석", "\n\n".join(
-                    "\n".join([b["head"]] + list(b.get("body") or [])) for b in C["summary_box"]), height=260)
+                    "\n".join([b["head"]] + list(b.get("body") or [])) for b in C["summary_box"]), height=260,
+                                       key=wkey("sbox", C["summary_box"]))
             else:
                 st.subheader("입지검토 종합 (검토사항 · 검토결과)")
                 st.caption("한 줄 = 한 문단")
@@ -707,10 +749,12 @@ with tabs[3]:
                          "water": "○ 상수원 및 하천수질보전 등에 중대한 영향을 미치는 지역", "etc": "○ 기타"}
                 for k, lab in names.items():
                     if k in C.get("review", {}):
-                        review[k] = st.text_area(lab, lines_to_text(C["review"][k]), height=100, key=f"rv_{k}")
+                        review[k] = st.text_area(lab, lines_to_text(C["review"][k]), height=100,
+                                                 key=wkey(f"rv_{k}", C["review"][k]))
 
             st.subheader("입지검토 종합표")
             sum_df = st.data_editor(pd.DataFrame(C["summary_table"]), hide_index=True, use_container_width=True,
+                                    key=wkey("sumtbl", C["summary_table"]),
                                     column_config={"optional": None,          # 내부용 값 — 화면에서만 숨김
                                                    "label": st.column_config.TextColumn("항목", disabled=True),
                                                    "ox": st.column_config.SelectboxColumn("해당여부",
@@ -721,7 +765,7 @@ with tabs[3]:
                                ("check3", "③ 상수원·하천수질")):
                 st.subheader(f"중점검토 {title}")
                 chk[key] = st.data_editor(pd.DataFrame(C[key]), hide_index=True, use_container_width=True,
-                                          key=f"de_{key}",
+                                          key=wkey(f"de_{key}", C[key]),
                                           column_config={"label": st.column_config.TextColumn("항목(라벨)", disabled=True),
                                                          "value": st.column_config.TextColumn("해당 여부",
                                                                                               width="large")})
@@ -733,10 +777,10 @@ with tabs[3]:
                 g1 = {}
                 for r, lab in names1.items():
                     g1[r] = st.text_area(lab + " — 한 줄 = 한 칸", lines_to_text(C["golf1"].get(r, [])),
-                                         height=90, key=f"g1_{r}")
+                                         height=90, key=wkey(f"g1_{r}", C["golf1"].get(r, [])))
                 st.subheader("골프장 입지기준 (문체부 고시)")
                 g2 = {"1": st.text_area("1항 / 가 / 나 — 한 줄 = 한 칸", lines_to_text(C["golf2"].get("1", [])),
-                                        height=90, key="g2_1")}
+                                        height=90, key=wkey("g2_1", C["golf2"].get("1", [])))}
                 golf = {"golf1": g1, "golf2": g2}
             solar = {}
             if P.project_type == "solar":
@@ -744,7 +788,8 @@ with tabs[3]:
                                    ("solar_careful", "육상태양광 협의지침 ② 입지의 신중한 검토 필요지역")):
                     st.subheader(title)
                     solar[key] = st.data_editor(
-                        pd.DataFrame(C[key]), hide_index=True, use_container_width=True, key=f"de_{key}",
+                        pd.DataFrame(C[key]), hide_index=True, use_container_width=True,
+                        key=wkey(f"de_{key}", C[key]),
                         column_config={"label": st.column_config.TextColumn("항목(라벨)", disabled=True),
                                        "value": st.column_config.TextColumn("해당 여부", width="large")})
                 if C.get("slope_table"):
@@ -757,17 +802,15 @@ with tabs[3]:
             if "landuse" not in (P.analysis or {}):
                 st.warning("② 종합분석에서 '용도지역·지역지구' 항목을 실행하면 자동으로 채워집니다.")
             zc = C.get("zoning") or {"national": [], "other": []}
-            import hashlib, json      # 입력칸 이름에 내용을 넣어, 분석을 다시 돌려 문구가 바뀌면 새 칸으로 보이게 함(옛 화면 값 방지)
-            zh = hashlib.md5(json.dumps(zc, ensure_ascii=False).encode()).hexdigest()[:8]
             zn = st.text_area("국계법에 따른 지역지구 — 한 줄 = 한 항목", lines_to_text(zc.get("national", [])),
-                              height=max(110, 30 * len(zc.get("national", [])) + 40), key=f"zn_nat_{zh}")
+                              height=max(110, 30 * len(zc.get("national", [])) + 40), key=wkey("zn_nat", zc))
             zo = st.text_area("다른 법령에 따른 지역지구 — 한 줄 = 한 항목 (예: ○ 임업용산지<산지관리법>)",
                               lines_to_text(zc.get("other", [])),
-                              height=max(160, 30 * len(zc.get("other", [])) + 40), key=f"zn_oth_{zh}")
+                              height=max(160, 30 * len(zc.get("other", [])) + 40), key=wkey("zn_oth", zc))
 
             st.subheader("지도 캡션")
             from eia.maps import maps_for
-            caps = {k: st.text_input(MAP_TITLES.get(k, k), v, key=f"cap_{k}") for k, v in C["captions"].items()
+            caps = {k: st.text_input(MAP_TITLES.get(k, k), v, key=wkey(f"cap_{k}", v)) for k, v in C["captions"].items()
                     if k in maps_for(P.project_type)}
 
             if st.form_submit_button("문구 저장", icon=":material/save:", type="primary"):
@@ -794,6 +837,7 @@ with tabs[3]:
                 C["captions"].update(caps)
                 C["zoning"] = {"national": text_to_lines(zn), "other": text_to_lines(zo)}
                 save("문구 저장됨")
+                st.rerun()                       # 입력칸 이름이 저장된 문구에 따라 바뀌므로 바로 다시 그린다
 
 # ====================================================================== ⑤ hwpx
 with tabs[4]:

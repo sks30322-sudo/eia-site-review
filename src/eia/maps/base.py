@@ -110,6 +110,10 @@ def basemap(xmin, ymin, xmax, ymax, layer="Base", minpx=1300, overlay=None):
     return img, (gx0, gx0 + W * res, gy1 - H * res, gy1), missing
 
 
+# 검토서에 넣을 때 캡션 줄 수에 따라 도면 위아래가 각각 2% 안팎(최대 약 4.5%) 잘린다. 범례·방위표는 그만큼 안쪽에 둔다.
+EDGE_SAFE = 0.035
+
+
 class MapCanvas:
     """extent(3857), 종횡비, 배경 투명도로 도면 생성."""
 
@@ -151,7 +155,7 @@ class MapCanvas:
         ax = self.ax
         xmin, xmax, ymin, ymax = self.extent
         W, H = xmax - xmin, ymax - ymin
-        nx, ny = xmax - W * 0.05, ymax - H * 0.04
+        nx, ny = xmax - W * 0.05, ymax - H * (0.03 + 0.23 / self.fig.get_figheight())     # N 글자 높이 + 잘림 여유
         ax.annotate("", xy=(nx, ny), xytext=(nx, ny - H * 0.07),
                     arrowprops=dict(arrowstyle="-|>", color="black", lw=2), zorder=40)
         ax.text(nx, ny + H * 0.005, "N", ha="center", va="bottom", fontsize=13, fontweight="bold", zorder=40)._fixed = True
@@ -174,6 +178,7 @@ class MapCanvas:
         if legend:
             kw = dict(fontsize=11, framealpha=0.95, title=legend_title, title_fontsize=12)
             kw.update(legend_kw or {})
+            kw.setdefault("bbox_to_anchor", (0, EDGE_SAFE, 1, 1 - 2 * EDGE_SAFE))
             leg = self._place_legend(legend, kw, fixed)
         blocks = ([self._box(leg)] if leg else []) + fixed
         self._avoid_callouts(blocks)

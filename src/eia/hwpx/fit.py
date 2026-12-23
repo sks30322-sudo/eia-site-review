@@ -6,7 +6,7 @@
   2) 표 안 줄간격을 150 → 120%까지 낮춘다
   3) (연결 표만) 글자 장평을 95 → 85%까지 좁힌다
   4) 그래도 넘치면 원래 모양으로 두고 다음 쪽으로 이어지게 한다
-글자 크기는 바꾸지 않는다.
+글자 크기는 바꾸지 않는다. (예외: 표지 대상지명은 한 줄에 넣기 위해 크기도 줄일 수 있다 — one_line)
 """
 from __future__ import annotations
 
@@ -102,6 +102,39 @@ class Fitter:
             rt = self.r._charprs[nid].find(HH + "ratio")
             for k, v in rt.attrib.items():
                 rt.set(k, str(min(int(v), cap)))
+            self._cp_cache[key] = nid
+        return self._cp_cache[key]
+
+    def one_line(self, p, width: int, min_ratio: int = 75, min_track: int = -20, min_size: int = 70) -> bool:
+        """문단이 width 안에 한 줄로 들어가게 장평 → 자간 → 글자 크기(양식의 min_size%까지) 순으로 줄인다.
+        이미 들어가면 그대로 둔다. 끝내 안 들어가면 False."""
+        s = self.para_style(p.get("paraPrIDRef"))
+        limit = (width - s["left"] - s["right"] - max(s["intent"], 0)) * 0.97      # 폭 계산 오차 여유
+        runs = [(r, r.get("charPrIDRef")) for r in p.findall(HP + "run")]
+        steps = [(None, None, 100)] + [(rt, None, 100) for rt in range(95, min_ratio - 1, -5)]
+        steps += [(min_ratio, tr, 100) for tr in range(-5, min_track - 1, -5)]
+        steps += [(min_ratio, min_track, sz) for sz in range(95, min_size - 1, -5)]
+        for ratio, track, size in steps:
+            for r, cid in runs:
+                r.set("charPrIDRef", self._charpr_narrow(cid, ratio, track, size))
+            if sum(w for _, w in self._runs(p, None)[0]) <= limit:
+                return True
+        return False
+
+    def _charpr_narrow(self, cid: str, ratio, track, size: int) -> str:
+        base = self.r._charprs.get(cid)
+        if base is None or (ratio is None and track is None and size == 100):
+            return cid
+        key = (cid, ratio, track, size)
+        if key not in self._cp_cache:
+            nid = self._clone(self.r._charprs, base)
+            new = self.r._charprs[nid]
+            new.set("height", str(int(int(base.get("height")) * size / 100)))
+            for tag, cap in (("ratio", ratio), ("spacing", track)):
+                e = new.find(HH + tag)
+                if e is not None and cap is not None:
+                    for k, v in e.attrib.items():
+                        e.set(k, str(min(int(v), cap)))
             self._cp_cache[key] = nid
         return self._cp_cache[key]
 

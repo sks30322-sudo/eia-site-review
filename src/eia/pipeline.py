@@ -116,7 +116,12 @@ def build_hwpx(pj: Project, out=None):
             notes.append(f"{maps.MAP_TITLES.get(k, k)} 도면을 새 방식으로 다시 그리지 못해 이전 도면을 넣었습니다: "
                          + config.mask(str(e))[:120])
     needed = {k: pj.maps.get(k) for k in maps.maps_for(pj.project_type)}       # 유형에 필요한 지도만
-    res = build(config.template_path(pj.project_type), pj.content, needed, out or pj.hwpx_path, pj.project_type)
+
+    def redraw_zoning(aspect):
+        return maps.render(Ctx(pj.geom, pj.analysis, pj.map_dir, pj.manual), "zoning", pj.map_settings, aspect)
+
+    res = build(config.template_path(pj.project_type), pj.content, needed, out or pj.hwpx_path, pj.project_type,
+                redraw_zoning)
     res["warnings"] = notes + res["warnings"]
     wat.pop("reservoir_corrected", None)          # 보정된 문구로 새 hwpx를 만들었으므로 안내 종료
     return res

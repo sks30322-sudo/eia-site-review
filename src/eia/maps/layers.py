@@ -49,7 +49,8 @@ SPEC = {
 MAPS = list(MAP_TITLES)
 # 도면 그리는 방식이 바뀌면 올린다. 이보다 낮은 번호로 그린 도면은 hwpx 만들 때 자동으로 다시 그린다.
 # 2: 대상지 채움 제거·위치도 확대상자/주제도·산줄기 이격 화살표·5영급 표기 (v1.0.11)
-MAP_STYLE = 2         # 용도지역도 추가(번호는 그대로: 옛 도면은 그대로 쓰고, 새 도면만 추가됨)
+# 3: 범례·방위표를 위아래 가장자리에서 안쪽으로 이동 (hwpx에서 잘리지 않게)
+MAP_STYLE = 3         # 용도지역도 추가(번호는 그대로: 옛 도면은 그대로 쓰고, 새 도면만 추가됨)
 # 지도 비율 = 검토서 그림 상자 비율 (생태자연도 한 쪽, 그 외 한 쪽 2개) — eia.layout
 from .. import layout as _layout  # noqa: E402
 
@@ -167,11 +168,11 @@ def default_settings(ctx: Ctx | None = None) -> dict:
     return out
 
 
-def _canvas(ctx: Ctx, key: str, st: dict) -> MapCanvas:
+def _canvas(ctx: Ctx, key: str, st: dict, aspect: float | None = None) -> MapCanvas:
     s = SPEC[key]
     k = np.cos(np.radians(ctx.lat))
     c = (ctx.center[0] + st.get("shift_x", 0) / k, ctx.center[1] + st.get("shift_y", 0) / k)
-    return MapCanvas(c, st["width_m"], s["aspect"], s["layer"], s["alpha"], lat=ctx.lat,
+    return MapCanvas(c, st["width_m"], aspect or s["aspect"], s["layer"], s["alpha"], lat=ctx.lat,
                      overlay=None)      # 위치도 글자·도로는 loc_overlay 가 직접 그림(Hybrid 타일엔 등산로가 박혀 있음)
 
 
@@ -626,7 +627,9 @@ def map_zoning(ctx: Ctx, st: dict, cv: MapCanvas):
     view = box(xmin, ymin, xmax, ymax)
     x0, y0, x1, y1 = gisio.reproject(view, "EPSG:3857", "EPSG:4326").bounds
     eb = _ebox(cv)
-    parcel_zone = ctx.pweb.buffer(max(ctx.size_m, 300) / cv.k * 0.15)
+    W, H = xmax - xmin, ymax - ymin
+    parcel_zone = unary_union([ctx.pweb.buffer(max(ctx.size_m, 300) / cv.k * 0.15),
+                               box(xmax - W * 0.15, ymax - H * 0.17, xmax, ymax)])      # 방위표 자리
     present: dict[str, str] = {}
     labels = []
     for layer in ("LT_C_UQ111", "LT_C_UQ112", "LT_C_UQ113", "LT_C_UQ114"):
@@ -651,7 +654,8 @@ def map_zoning(ctx: Ctx, st: dict, cv: MapCanvas):
         pt = label_point(g, parcel_zone)
         if pt is None:
             continue
-        t = cv.ax.text(pt.x, pt.y, name, fontsize=12, fontweight="bold", color="#1b3b1b", ha="center", va="center",
+        x = min(max(pt.x, xmin + W * 0.06), xmax - W * 0.06)          # 가장자리에서 글자가 잘리지 않게
+        t = cv.ax.text(x, pt.y, name, fontsize=12, fontweight="bold", color="#1b3b1b", ha="center", va="center",
                        zorder=30, path_effects=HALO)
         t._fixed = True
     order = [k for k, _ in ZONE_COL]
@@ -691,7 +695,14 @@ def ridge_width(ctx: Ctx, width_m: float) -> float:
     return max(width_m, min(round(min(near) * 2 * 1.25, -2), 9000))
 
 
-def render(ctx: Ctx, key: str, settings: dict | None = None) -> str:
+def fit_width(ctx: Ctx, width_m: float, aspect: float) -> float:
+    """납작한 도면에서도 대상지 위아래가 잘리지 않는 폭 (현재 폭 이상)."""
+    b, cy = ctx.p5186.bounds, ctx.p5186.centroid.y            # 도면 중심 = 대상지 무게중심
+    return max(width_m, round(max(b[3] - cy, cy - b[1]) * 2 * 1.15 * aspect, -2))
+
+
+def render(ctx: Ctx, key: str, settings: dict | None = None, aspect: float | None = None) -> str:
+    """aspect: 검토서의 그림 칸 비율이 기본(SPEC)과 다를 때 그 비율로 그린다."""
     default = default_settings(ctx)[key]
     st = dict(default)
     st.update((settings or {}).get(key) or {})
@@ -701,7 +712,9 @@ def render(ctx: Ctx, key: str, settings: dict | None = None) -> str:
         st["width_m"] = water_width(ctx, st["width_m"])
     if key == "ridge" and st["width_m"] == default["width_m"]:
         st["width_m"] = ridge_width(ctx, st["width_m"])
-    cv = _canvas(ctx, key, st)
+    if aspect:
+        st["width_m"] = fit_width(ctx, st["width_m"], aspect)
+    cv = _canvas(ctx, key, st, aspect)
     FUNCS[key](ctx, st, cv)
     ctx.out_dir.mkdir(parents=True, exist_ok=True)
     path = ctx.out_dir / f"{key}.jpg"
