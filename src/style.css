@@ -1,0 +1,104 @@
+@import url('https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600;700&display=swap');
+/* prom.space 참고 화면 모양. 색상·글꼴은 .streamlit/config.toml, 여기서는 배치와 부품 모양만 정한다.
+   st-key-* 는 app.py 의 st.container(key=...) 와 짝을 이룬다. */
+:root {
+  --blue: #2f70b4; --blue-soft: #edf3fa; --ink: #212529; --sub: #666;
+  --line: #e3e6ea; --line-strong: #bbb; --bar: 52px;
+  --shadow: 0 1px 8px rgba(16, 32, 48, .10);
+}
+
+/* ---------- 바탕 ---------- */
+[data-testid="stMain"] { background: #f4f6f8; container: main / inline-size; }
+[data-testid="stMainBlockContainer"] { padding: 0 20px 48px; max-width: none; }
+[data-testid="stHeader"] { height: var(--bar); min-height: var(--bar); background: transparent; pointer-events: none; }
+[data-testid="stHeader"] button { pointer-events: auto; }
+/* 스크립트·스타일만 담은 빈 칸이 간격을 차지하지 않게 함 */
+[data-testid="stElementContainer"]:has(> [data-testid="stIFrame"]),
+[data-testid="stElementContainer"]:has(> [data-testid="stHtml"]) { position: absolute; }
+
+/* ---------- 상단바: 왼쪽 대상지, 오른쪽 단계 탭 ---------- */
+[data-testid="stLayoutWrapper"]:has(> .st-key-topbar) {
+  position: sticky; top: 0; z-index: 101; height: var(--bar);
+  width: calc(100% + 40px); max-width: none; margin: 0 -20px -1rem; background: #fff; border-bottom: 1px solid var(--line);
+}
+.st-key-topbar { height: 100%; padding: 0 20px; flex-wrap: nowrap; overflow: hidden; }
+.st-key-topbar > * { flex-shrink: 0; }
+.st-key-topbar > [data-testid="stElementContainer"]:has(h1) { flex: 0 1 auto; min-width: 0; }
+.st-key-topbar h1 { padding: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.st-key-topbar h1 > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.st-key-topbar [data-testid="stHeaderActionElements"],
+.st-key-topbar [data-testid="stElementToolbar"] { display: none; }
+[data-testid="stApp"]:has([data-testid="stExpandSidebarButton"]) .st-key-topbar { padding-left: 56px; }
+
+[role="tablist"] {
+  position: sticky; top: var(--bar); z-index: 100; height: 46px; gap: 4px;
+  margin: 0 -20px; padding: 0 12px; background: #fff; border-bottom: 1px solid var(--line);
+}
+[role="tablist"] [role="tab"] { height: 100%; padding: 0 12px; color: var(--ink); }
+[role="tablist"] [role="tab"] p { font-size: 12px; font-weight: 600; white-space: nowrap; }
+[role="tablist"] [role="tab"]:hover, [role="tablist"] [role="tab"][aria-selected="true"] { color: var(--blue); }
+[data-testid="stTabPanel"] { padding-top: 20px; }
+[data-testid="stTabs"] > div { overflow: visible; }
+
+/* 폭이 넉넉하면 한 줄로 합침 */
+@container main (min-width: 1080px) {
+  [data-testid="stLayoutWrapper"]:has(> .st-key-topbar) {
+    width: 400px; margin: 0 0 calc(-1rem - var(--bar)) -20px; border-right: 1px solid var(--line);
+  }
+  [role="tablist"] { top: 0; height: var(--bar); padding-left: 416px; }
+}
+
+/* ---------- 흰 패널 ---------- */
+[class*="st-key-panel_"] { background: #fff; border-radius: 12px; box-shadow: var(--shadow); padding: 20px; }
+.st-key-panel_map { padding: 0; overflow: hidden; }
+.st-key-panel_map iframe { display: block; }
+.st-key-panel_empty { margin-top: 72px; }
+.st-key-panel_info button[data-testid^="stBaseButton"] { padding: 0 6px; min-width: 52px; }
+[data-testid="stMain"] [data-testid="stForm"] { background: #fff; border: 0; border-radius: 12px; box-shadow: var(--shadow); padding: 20px; }
+[data-testid="stMain"] [data-testid="stExpander"] details,
+[data-testid="stMain"] [data-testid="stDataFrame"] { background: #fff; }
+[data-testid="stExpander"] details { border-color: var(--line); border-radius: 8px; }
+[data-testid="stMetric"] { background: #fff; border-color: var(--line); border-radius: 12px; padding: 0; }
+[data-testid="stMetricValue"] { font-size: 1.5rem; font-weight: 600; }
+[data-testid="stMetricLabel"] { color: var(--sub); }
+[data-testid="stMain"] [data-testid="stImage"] img { border-radius: 6px; }
+
+/* ---------- 버튼 ---------- */
+button[data-testid^="stBaseButton-secondary"], button[data-testid^="stBaseButton-primary"] { min-height: 30px; padding: 0 14px; }
+button[data-testid^="stBaseButton-secondary"] { border-color: var(--line-strong); }
+button[data-testid^="stBaseButton-secondary"]:hover:not(:disabled) { border-color: var(--blue); color: var(--blue); background: var(--blue-soft); }
+button[data-testid^="stBaseButton-secondary"] p, button[data-testid^="stBaseButton-primary"] p { font-size: 11.5px; font-weight: 600; }
+
+/* ---------- 라디오: 알약형 선택 버튼 ---------- */
+[data-testid="stRadio"] [role="radiogroup"] { gap: 6px; }
+[data-testid="stRadio"] [role="radiogroup"] label {
+  margin: 0; padding: 6px 12px; border: 1px solid var(--line); border-radius: 20px; background: #fff;
+}
+[data-testid="stRadio"] [role="radiogroup"] label p { font-size: 11.5px; font-weight: 500; }
+[data-testid="stRadio"] [role="radiogroup"] label:hover { border-color: var(--blue); }
+[data-testid="stRadio"] [role="radiogroup"] label:has(input:checked) { border-color: var(--blue); background: var(--blue-soft); }
+[data-testid="stRadio"] [role="radiogroup"] label:has(input:checked) p { color: var(--blue); font-weight: 600; }
+[data-testid="stRadio"] [role="radiogroup"] label:has(input:focus-visible) { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+/* ---------- 왼쪽 메뉴 ---------- */
+[data-testid="stSidebar"] { border-right: 1px solid var(--line); }
+[data-testid="stSidebarHeader"] { height: var(--bar); min-height: var(--bar); margin-bottom: 0; padding-top: 0; padding-bottom: 0; }
+[data-testid="stSidebar"] hr { margin: 4px 0; border-color: var(--line); }
+[data-testid="stSidebar"] pre { font-size: 10.5px; padding: 10px 12px; }
+[data-testid="stSidebar"] [data-testid="stRadio"] [role="radiogroup"] label { padding: 4px 7px; }
+
+/* ---------- ② 종합분석 · ④ 문구 검토 소제목 글박스 ---------- */
+[class*="st-key-panel_sec_"] { padding: 14px 16px 16px; }
+[class*="st-key-panel_sec_"] h3, [data-testid="stMain"] [data-testid="stForm"] h3 {
+  padding: 8px 12px; font-size: 1.125rem; font-weight: 700; color: #1f4e79;
+  margin-bottom: 1rem; background: #d7e5f4; border-left: 5px solid var(--blue); border-radius: 4px;
+}
+[class*="st-key-panel_sec_"] [data-testid="stHeaderActionElements"],
+[data-testid="stMain"] [data-testid="stForm"] [data-testid="stHeaderActionElements"] { display: none; }
+[class*="st-key-panel_sec_"] h5 {
+  width: fit-content; margin: 6px 0; padding: 3px 10px; font-size: .9375rem; font-weight: 600; color: var(--blue);
+  background: #fff; border: 1px solid var(--blue); border-radius: 12px;
+}
+/* ④ 문구: 항목 사이 간격, 입력칸 이름 강조 */
+[data-testid="stMain"] [data-testid="stForm"] [data-testid="stElementContainer"]:has(h3):not(:first-child) { margin-top: 18px; }
+[data-testid="stMain"] [data-testid="stForm"] [data-testid="stWidgetLabel"] p { font-weight: 600; }

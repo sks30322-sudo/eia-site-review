@@ -32,6 +32,9 @@ if (!d.querySelector('meta[name="google"]')) {
 }
 </script>""", height=0)
 
+# 화면 모양 (색상·글꼴은 .streamlit/config.toml)
+st.html(Path(__file__).resolve().parent / "style.css")
+
 
 SHP_HELP = """
 **올리는 파일**
@@ -104,7 +107,7 @@ def flow_panel(fl):
                 f"끊긴 곳 연결 {fl['joins']['count']}회·합 {fl['joins']['total_m']:,}m)")
     if fl.get("names"):
         st.markdown("**경유 하천(누적 유하거리):** " + " → ".join(
-            f"{n['name']} {n['from_m'] / 1000:.1f}~{n['to_m'] / 1000:.1f}km" for n in fl["names"]))
+            f"{n['name']} {n['from_m'] / 1000:.1f}\\~{n['to_m'] / 1000:.1f}km" for n in fl["names"]))
     if fl.get("zones_error"):
         st.warning(fl["zones_error"])
     elif fl.get("zones"):
@@ -124,7 +127,7 @@ def flow_panel(fl):
     st.warning("자동 산정 결과입니다. 아래 지도에서 경로가 실제 물길의 하류 방향인지 확인하세요."
                + "".join(f"\n- {r}" for r in fl.get("review") or []))
     if fl.get("map") and os.path.exists(fl["map"]):
-        st.image(fl["map"], use_container_width=True)
+        st.columns(2)[0].image(fl["map"], use_container_width=True)     # 화면 폭의 절반
     elif fl.get("map_error"):
         st.warning("확인 지도 작성 실패: " + fl["map_error"])
 
@@ -155,7 +158,7 @@ def settings_panel():
 
 def project_type_block(new_project: bool):
     """사업 유형 선택 — 유형에 따라 NAS 작성예시(양식)·지도·검토문구 구성이 바뀐다."""
-    st.markdown("**🏗️ 사업 유형**")
+    st.markdown("**:material/category: 사업 유형**")
     types = list(PROJECT_TYPES)
     p = None if new_project else pj()
     if p is None:
@@ -173,13 +176,13 @@ def project_type_block(new_project: bool):
             st.toast(f"사업 유형 변경: {PROJECT_TYPES[sel]} — ③ 항목별 분석도와 ④ 문구 검토·수정을 확인하세요")
             st.rerun()
     tpl = config.template_path(sel)
-    st.caption(f"양식: {tpl.name}" + ("" if tpl.exists() else " — ❌ 파일 없음(⚙️ 설정 확인)"))
+    st.caption(f"양식: {tpl.name}" + ("" if tpl.exists() else " — 파일 없음(왼쪽 [설정] 확인)"))
 
 
 def output_folder_block():
     """입지검토서 저장 위치 표시·변경 (윈도우 폴더 선택 창)."""
     cur = str(config.output_dir())
-    st.markdown("**💾 입지검토서 저장 위치 지정**")
+    st.markdown("**:material/save: 입지검토서 저장 위치 지정**")
     st.code(cur, language=None, wrap_lines=True)
     c1, c2 = st.columns(2)
     if c1.button("폴더 선택", use_container_width=True, key="pick_out"):
@@ -188,7 +191,7 @@ def output_folder_block():
             from eia import winui
             path = winui.pick_folder("입지검토서를 저장할 위치를 선택하세요", cur)
         except Exception as e:
-            st.error(f"폴더 선택 창을 열 수 없습니다: {e}  — ⚙️ 설정에서 경로를 직접 입력하세요.")
+            st.error(f"폴더 선택 창을 열 수 없습니다: {e}  — 왼쪽 [설정]에서 경로를 직접 입력하세요.")
         if path and os.path.normcase(path) != os.path.normcase(cur):
             config.save_settings({"output_dir": path})
             st.session_state.pop("pj", None)          # 새 폴더의 프로젝트 목록으로 전환
@@ -211,7 +214,7 @@ def diag():
 
 def show_diag(rows):
     for name, ok, info in rows:
-        st.write(("✅ " if ok else "❌ ") + f"**{name}** — {info}")
+        st.write((":green[:material/check_circle:] " if ok else ":red[:material/cancel:] ") + f"**{name}** — {info}")
 
 
 # ====================================================================== 상태
@@ -276,7 +279,7 @@ def water_summary(w: dict) -> str:
             b += f"  \n:red[확인 필요] 300m 안에 이름 없는 수면 {un['area_m2']:,}㎡ ({lake_dist(un['dist_m'])})"
     else:
         b = f":red[확인 필요] ({status})"
-    return f"**소하천** {a}  \n**저수지·호소** {b}"
+    return f"##### 소하천\n\n{a}\n\n##### 저수지·호소\n\n{b}"
 
 
 def save_upload(up, sub="inputs") -> str:
@@ -289,7 +292,7 @@ def save_upload(up, sub="inputs") -> str:
 
 # ====================================================================== 사이드바
 with st.sidebar:
-    st.header("🗂️ 프로젝트")
+    st.header(":material/folder_open: 프로젝트")
     sites = Project.list_sites()
     mode = st.radio("선택", ["기존 프로젝트", "새 프로젝트"], horizontal=True,
                     index=0 if sites else 1, label_visibility="collapsed")
@@ -317,14 +320,14 @@ with st.sidebar:
     st.divider()
     output_folder_block()
     st.divider()
-    with st.expander("⚙️ 설정", expanded=not all(ok for _, ok, _ in diag())):
+    with st.expander("설정", icon=":material/settings:", expanded=not all(ok for _, ok, _ in diag())):
         show_diag(diag())
         c1, c2 = st.columns(2)
         if c1.button("다시 점검"):
             config.reset_search()
             st.session_state.pop("diag", None)
             st.rerun()
-        if c2.button("🔍 NAS 자동 찾기"):
+        if c2.button("NAS 자동 찾기", icon=":material/search:"):
             found = config.detect_nas()
             if found:
                 config.save_settings({"nas_root": found, "nas_autodetected": found})
@@ -335,7 +338,7 @@ with st.sidebar:
                 st.error("연결된 드라이브에서 '00_Shared GIS Data' 폴더를 찾지 못했습니다. "
                          "탐색기에서 NAS를 연결하거나 아래에 경로(예: \\\\서버\\공유\\00_Shared GIS Data)를 입력하세요.")
         settings_panel()
-    with st.expander(f"🔄 업데이트(v {config.VERSION})"):
+    with st.expander(f"업데이트(v {config.VERSION})", icon=":material/sync:"):
         if updater.pending():
             st.info(f"v{updater.pending()} 업데이트가 준비되어 있습니다. 프로그램을 닫고 다시 실행하면 적용됩니다.")
         elif st.button("업데이트 확인"):
@@ -368,24 +371,26 @@ with st.sidebar:
         done = sum(ok for _, ok in steps)
         st.progress(done / len(steps), text=f"**진행 상태** {done}/{len(steps)} ({done * 100 // len(steps)}%)")
         nxt = next((n for n, ok in steps if not ok), None)
-        st.caption(f"다음 단계: {nxt}" if nxt else "✅ 모든 단계 완료")
+        st.caption(f"다음 단계: {nxt}" if nxt else ":green[:material/check_circle:] 모든 단계 완료")
+        st.caption(f"마지막 저장 {(P_.updated or '-').replace('T', ' ')}")
 
 if pj() is None:
-    st.title("환경입지검토서 자동작성")
-    st.info("왼쪽에서 프로젝트를 만들거나 불러오세요.")
+    with st.container(key="panel_empty"):
+        st.title("환경입지검토서 자동작성")
+        st.info("왼쪽에서 프로젝트를 만들거나 불러오세요.")
     st.stop()
 
 P = pj()
-with st.container(horizontal=True, vertical_alignment="center", gap="small"):
-    st.image(str(Path(__file__).resolve().parent / "icon.png"), width=44)
+with st.container(horizontal=True, vertical_alignment="center", gap="small", key="topbar"):
+    st.image(str(Path(__file__).resolve().parent / "icon.png"), width=30)
     st.title(P.site, width="content")
-st.caption(f"사업 유형: {PROJECT_TYPES.get(P.project_type, P.project_type)} · 마지막 저장 {P.updated or '-'}")
+    st.badge(PROJECT_TYPES.get(P.project_type, P.project_type), color="blue")
 tabs = st.tabs(TAB_NAMES)
 
 # ====================================================================== ① 대상지
 with tabs[0]:
-    c1, c2 = st.columns([1, 1])
-    with c1:
+    left, right = st.columns([2, 3])                     # 왼쪽 입력 패널, 오른쪽 지도
+    with left.container(key="panel_site"):
         P.address = st.text_input("대표 주소(표지·개요에 표기)", P.address,
                                   placeholder="○○도 ○○군 ○○면 ○○리 산00-0")
         src = st.radio("대상지 경계", ["주소로 필지 조회(V-World)", "shp 파일", "GeoJSON 파일"], horizontal=True)
@@ -407,7 +412,7 @@ with tabs[0]:
                 except Exception as e:
                     st.error(config.mask(str(e)))
         elif src == "shp 파일":
-            with st.expander("📌 shp 파일 준비 방법 (좌표계·폴리곤)", expanded=False):
+            with st.expander("shp 파일 준비 방법 (좌표계·폴리곤)", icon=":material/info:", expanded=False):
                 st.markdown(SHP_HELP)
             idir = config.input_dir()
             cands = sorted(glob.glob(str(idir / "**" / "*.shp"), recursive=True)) if idir else []
@@ -435,10 +440,10 @@ with tabs[0]:
                 P.area_m2 = round(parcel.area_m2(g))
                 save("경계 불러옴")
                 st.rerun()
-    with c2:
+    with left.container(key="panel_info"):
         area_input(P)
         st.caption(f"약 {(P.area_m2 or 0) * 0.3025:,.0f}평")
-        z1, z2 = st.columns([3, 1], vertical_alignment="bottom")
+        z1, z2 = st.columns([3, 2], vertical_alignment="bottom")
         typed = z1.text_input("용도지역", P.zoning, placeholder="V-World 에서 불러오기 또는 직접 입력")
         if typed != P.zoning:
             P.zoning = typed
@@ -454,20 +459,21 @@ with tabs[0]:
         P.date = st.text_input("작성년월", P.date or dt.date.today().strftime("%Y. %m"))
         if st.button("저장", key="save_site"):
             save("저장됨")
-    if P.parcel:
-        import folium
-        from streamlit_folium import st_folium
-        g = P.geom
-        c = g.centroid
-        m = folium.Map(location=[c.y, c.x], zoom_start=14, tiles=None)
-        folium.TileLayer("OpenStreetMap", name="지도").add_to(m)
-        folium.TileLayer("Esri.WorldImagery", name="위성").add_to(m)
-        folium.GeoJson(P.parcel, style_function=lambda _: {"color": "#e60000", "weight": 3, "fillOpacity": 0}).add_to(m)
-        folium.LayerControl().add_to(m)
-        m.fit_bounds([[g.bounds[1], g.bounds[0]], [g.bounds[3], g.bounds[2]]])
-        st_folium(m, height=420, use_container_width=True, returned_objects=[])
-    else:
-        st.info("대상지 경계를 먼저 불러오세요.")
+    with right.container(key="panel_map" if P.parcel else "panel_nomap"):
+        if P.parcel:
+            import folium
+            from streamlit_folium import st_folium
+            g = P.geom
+            c = g.centroid
+            m = folium.Map(location=[c.y, c.x], zoom_start=14, tiles=None)
+            folium.TileLayer("OpenStreetMap", name="지도").add_to(m)
+            folium.TileLayer("Esri.WorldImagery", name="위성").add_to(m)
+            folium.GeoJson(P.parcel, style_function=lambda _: {"color": "#e60000", "weight": 3, "fillOpacity": 0}).add_to(m)
+            folium.LayerControl().add_to(m)
+            m.fit_bounds([[g.bounds[1], g.bounds[0]], [g.bounds[3], g.bounds[2]]])
+            st_folium(m, height=720, use_container_width=True, returned_objects=[])
+        else:
+            st.info("대상지 경계를 먼저 불러오세요.")
 
 # ====================================================================== ② 분석
 from eia.analysis import STEPS  # noqa: E402
@@ -476,7 +482,7 @@ with tabs[1]:
     if not P.parcel:
         st.warning("① 대상지 경계가 필요합니다.")
     else:
-        with st.expander("⚙️ 분석 옵션 (정밀 DEM · 수동 입력값)", expanded=not P.analysis):
+        with st.expander("분석 옵션 (정밀 DEM · 수동 입력값)", icon=":material/tune:", expanded=not P.analysis):
             m = P.manual
             st.markdown("**정밀 DEM** — 골프장 규정(10m×10m)용. 없으면 SRTM 30m 참고값으로 계산")
             d1, d2 = st.columns(2)
@@ -512,7 +518,7 @@ with tabs[1]:
                 save("옵션 저장됨")
         sel = st.multiselect("실행 항목", [k for k, _ in STEPS], default=[k for k, _ in STEPS],
                              format_func=dict(STEPS).get)
-        if st.button("▶ 분석 실행", type="primary"):
+        if st.button("분석 실행", icon=":material/play_arrow:", type="primary"):
             bar = st.progress(0.0, text="시작")
             pipeline.run_analysis(P, sel, progress_cb(bar))
             save("분석 완료")
@@ -525,22 +531,25 @@ with tabs[1]:
             for k, e in errs.items():
                 st.error(f"{dict(STEPS).get(k, k)}: {e}")
             eco, sl, bas = A.get("eco", {}), A.get("slope", {}), A.get("basin", {})
-            k1, k2, k3, k4, k5 = st.columns(5)
-            k1.metric("생태자연도 1등급", f"{eco.get('grade1_pct', '-')}%")
-            k2.metric("생태자연도 2등급", f"{eco.get('grade2_pct', '-')}%")
+            k1, k2, k3, k4, k5 = st.columns(5, gap="small")
+            k1.metric("생태자연도 1등급", f"{eco.get('grade1_pct', '-')}%", border=True, height="stretch")
+            k2.metric("생태자연도 2등급", f"{eco.get('grade2_pct', '-')}%", border=True, height="stretch")
             k3.metric("경사 25° 이상", f"{sl.get('ge25', '-')}%",
                       help=sl.get("dem"), delta="참고값(SRTM)" if sl.get("reference_only") else "정밀 DEM",
-                      delta_color="off")
-            k4.metric("평균 경사", f"{sl.get('mean', '-')}°")
-            k5.metric("총량 단위유역", (bas.get("main") or {}).get("name", "-"))
+                      delta_color="off", border=True, height="stretch")
+            k4.metric("평균 경사", f"{sl.get('mean', '-')}°", border=True, height="stretch")
+            k5.metric("총량 단위유역", (bas.get("main") or {}).get("name", "-"), border=True, height="stretch")
             if sl.get("ge25") is not None and sl.get("reference_only"):
                 st.warning("경사도는 SRTM 30m 참고값입니다. 30m DEM은 급경사를 과소평가하므로 골프장 25°·40% 기준 판정에는 "
                            "정밀 DEM(등고선/GeoTIFF)을 옵션에 지정해 다시 분석하세요.")
-            flow_panel(A.get("flow"))
+            fl_ = A.get("flow")
+            if fl_ and not fl_.get("error"):
+                with st.container(key="panel_sec_flow"):
+                    flow_panel(fl_)
             lu = A.get("landuse") or {}
             if lu and not lu.get("error"):
-                st.subheader("용도지역·지역지구")
-                with st.container(border=True):
+                with st.container(key="panel_sec_landuse"):
+                    st.subheader("용도지역·지역지구")
                     st.write("**국계법에 따른 지역지구** " + ", ".join(lu.get("national") or ["-"]))
                     st.write("**다른 법령에 따른 지역지구**")
                     st.dataframe(pd.DataFrame(lu.get("other", [])).rename(columns={"name": "지역지구", "law": "근거 법령"}),
@@ -550,14 +559,15 @@ with tabs[1]:
                                    + " — ④ 문구에서 법령 이름을 직접 적어 주세요.")
                     st.caption(f"조회 필지 {lu.get('pnus')}개 · {lu.get('source', '')}")
             elif not lu:
-                st.info("용도지역·지역지구 분석이 아직 없습니다. 위 '실행 항목'에서 '용도지역·지역지구'를 선택해 ▶ 분석 실행을 누르세요.")
+                st.info("용도지역·지역지구 분석이 아직 없습니다. 위 '실행 항목'에서 '용도지역·지역지구'를 선택해 [분석 실행]을 누르세요.")
             r1, r2 = st.columns(2)
-            with r1:
+            with r1.container(key="panel_sec_ridge"):
                 st.subheader("산줄기")
                 rid = A.get("ridge", {})
                 st.dataframe(pd.DataFrame(rid.get("items", [])).rename(
                     columns={"name": "명칭", "cls": "구분", "dist_m": "이격(m)", "cross_m": "통과(m)"}),
                     hide_index=True, use_container_width=True, column_config=COMMA_COLS)
+            with r1.container(key="panel_sec_water"):
                 st.subheader("하천·저수지")
                 w = A.get("water", {})
                 st.dataframe(pd.DataFrame(w.get("rivers", [])).rename(
@@ -566,15 +576,17 @@ with tabs[1]:
                 st.markdown(water_summary(w))
                 for e in w.get("errors", []):
                     st.warning(e)
-            with r2:
+            with r2.container(key="panel_sec_protect"):
                 st.subheader("보호지역 이격거리")
                 rows = [{"구분": v["title"], "저촉": "O" if v.get("inside") else "",
                          "이격(m)": v.get("dist_m"), "명칭": v.get("name")} for v in A.get("protect", {}).values()]
                 st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True, column_config=COMMA_COLS)
+            with r2.container(key="panel_sec_forest"):
                 st.subheader("임상도")
                 fr = A.get("forest", {})
                 for lab, key in (("임상", "type"), ("영급", "age"), ("경급", "diameter")):
                     st.write(f"**{lab}** " + ", ".join(f"{k} {v}%" for k, v in (fr.get(key) or {}).items()))
+            with r2.container(key="panel_sec_slope"):
                 st.subheader("경사도 구간")
                 st.dataframe(pd.DataFrame([sl.get("bins", {})]), hide_index=True, use_container_width=True)
             with st.expander("원자료(JSON)"):
@@ -588,7 +600,7 @@ with tabs[2]:
         if not P.map_settings:
             P.map_settings = pipeline.default_map_settings(P)
         cA, cB = st.columns([1, 3])
-        if cA.button("▶ 지도 전체 작성", type="primary"):
+        if cA.button("지도 전체 작성", icon=":material/map:", type="primary"):
             bar = st.progress(0.0)
             r = pipeline.run_maps(P, progress=progress_cb(bar))
             for k, e in r["errors"].items():
@@ -605,19 +617,19 @@ with tabs[2]:
         _old = pipeline.stale_maps(P)
         if _old:
             st.warning("이전 버전 방식으로 그린 도면이 있습니다: " + ", ".join(MAP_TITLES[k] for k in _old)
-                       + " — [▶ 지도 전체 작성]을 누르세요. (누르지 않아도 ④ hwpx 생성 때 자동으로 다시 그립니다)")
+                       + " — [지도 전체 작성]을 누르세요. (누르지 않아도 ④ hwpx 생성 때 자동으로 다시 그립니다)")
         st.caption(f"{PROJECT_TYPES.get(P.project_type)} 지도 {len(TMAPS)}종: " + ", ".join(MAP_TITLES[k] for k in TMAPS))
         for row in range(0, len(TMAPS), 2):
             cols = st.columns(2)
             for col, key in zip(cols, TMAPS[row:row + 2]):
-                with col:
+                with col.container(key=f"panel_fig_{key}"):
                     stg = P.map_settings.setdefault(key, {})
                     st.markdown(f"**{MAP_TITLES[key]}**")
                     p = P.maps.get(key)
                     if p and os.path.exists(p):
                         st.image(p, use_container_width=True)
                     else:
-                        st.caption("아직 작성되지 않았습니다 — [▶ 지도 전체 작성] 또는 [도면 수정]의 [다시 그리기]")
+                        st.caption("아직 작성되지 않았습니다 — [지도 전체 작성] 또는 [도면 수정]의 [다시 그리기]")
                     with st.expander("도면 수정"):
                         a1, a2, a3 = st.columns(3)
                         stg["width_m"] = a1.number_input("폭(m)", value=float(stg.get("width_m", 3000)), step=100.0,
@@ -661,7 +673,7 @@ with tabs[3]:
         st.warning("② 종합분석을 먼저 실행하세요.")
     else:
         b1, b2 = st.columns([1, 3])
-        regen = b1.button("↻ 규칙으로 문구 다시 생성", type="primary" if P.content is None else "secondary")
+        regen = b1.button("규칙으로 문구 다시 생성", icon=":material/refresh:", type="primary" if P.content is None else "secondary")
         b2.caption("분석값이 바뀌었거나 수동 입력값을 고쳤으면 다시 생성하세요. (편집한 문구는 덮어씁니다)")
         if regen or P.content is None or P.content.get("project_type", "golf") != P.project_type:
             pipeline.make(P)
@@ -699,7 +711,8 @@ with tabs[3]:
 
             st.subheader("입지검토 종합표")
             sum_df = st.data_editor(pd.DataFrame(C["summary_table"]), hide_index=True, use_container_width=True,
-                                    column_config={"label": st.column_config.TextColumn("항목", disabled=True),
+                                    column_config={"optional": None,          # 내부용 값 — 화면에서만 숨김
+                                                   "label": st.column_config.TextColumn("항목", disabled=True),
                                                    "ox": st.column_config.SelectboxColumn("해당여부",
                                                                                           options=["O", "X", "-"]),
                                                    "text": st.column_config.TextColumn("내용", width="large")})
@@ -757,7 +770,7 @@ with tabs[3]:
             caps = {k: st.text_input(MAP_TITLES.get(k, k), v, key=f"cap_{k}") for k, v in C["captions"].items()
                     if k in maps_for(P.project_type)}
 
-            if st.form_submit_button("💾 문구 저장", type="primary"):
+            if st.form_submit_button("문구 저장", icon=":material/save:", type="primary"):
                 C["title"][0] = t1
                 C["date"] = dte
                 C["overview"] = {"위치": o1, "규모": o2} | ({"용도지역": o3} if o3 is not None else {})
@@ -769,7 +782,8 @@ with tabs[3]:
                     C["summary_box"] = blocks
                 for k, s in review.items():
                     C["review"][k] = text_to_lines(s)
-                C["summary_table"] = sum_df.to_dict("records")
+                C["summary_table"] = [{k: v for k, v in r.items() if k != "optional" or v is True}   # 표가 채운 빈 값(NaN) 제거
+                                      for r in sum_df.to_dict("records")]
                 for key, df in chk.items():
                     C[key] = df.to_dict("records")
                 if golf:
@@ -786,52 +800,53 @@ with tabs[4]:
     if not (P.content and P.maps):
         st.warning("③ 항목별 분석도와 ④ 문구 검토·수정이 준비되어야 합니다.")
     else:
-        tpl = config.template_path(P.project_type)
-        st.write(f"양식({PROJECT_TYPES.get(P.project_type)}): `{tpl}`")
-        if not tpl.exists():
-            st.error("검토서 양식 파일이 없습니다. 왼쪽 ⚙️ 설정에서 경로를 지정하세요.")
-        st.write(f"출력: `{P.hwpx_path}`")
-        missing = [MAP_TITLES[k] for k in pipeline.missing_maps(P)]
-        if missing:
-            st.warning("지도 없음: " + ", ".join(missing))
-        pdf_too = st.checkbox("한글로 PDF 변환해 미리보기 (한컴오피스 필요, 약 30초)", value=False)
-        if st.button("▶ hwpx 생성", type="primary"):
-            from eia.hwpx.builder import OutputLocked
-            res = None
-            try:
-                with st.spinner("hwpx 작성 중…"):
-                    res = pipeline.build_hwpx(P)
-            except OutputLocked as e:
-                st.error(str(e))
-            if res is None:
-                st.stop()
-            save()
-            st.session_state["build_res"] = res
-            if pdf_too:
-                from eia.hwpx import render
+        with st.container(key="panel_build"):
+            tpl = config.template_path(P.project_type)
+            st.write(f":blue[**■**] **양식({PROJECT_TYPES.get(P.project_type)}):** `{tpl}`")
+            if not tpl.exists():
+                st.error("검토서 양식 파일이 없습니다. 왼쪽 [설정]에서 경로를 지정하세요.")
+            st.write(f":blue[**■**] **출력:** `{P.hwpx_path}`")
+            missing = [MAP_TITLES[k] for k in pipeline.missing_maps(P)]
+            if missing:
+                st.warning("지도 없음: " + ", ".join(missing))
+            pdf_too = st.checkbox("한글로 PDF 변환해 미리보기 (한컴오피스 필요, 약 30초)", value=False)
+            if st.button("hwpx 생성", icon=":material/description:", type="primary"):
+                from eia.hwpx.builder import OutputLocked
+                res = None
                 try:
-                    with st.spinner("PDF 변환 중…"):
-                        pdf = render.to_pdf(res["path"])
-                        st.session_state["pages"] = render.pdf_pages(pdf, P.dir / "_preview")
-                        st.session_state["pdf"] = str(pdf)
-                except Exception as e:
-                    st.error(f"PDF 변환 실패: {e}")
-        res = st.session_state.get("build_res")
-        if res:
-            st.success(f"생성 완료 ({res['size'] / 1e6:.1f} MB)")
-            if res["residual"]:
-                st.error("양식 문구 잔존: " + ", ".join(res["residual"]) + " — ④에서 확인하세요.")
-            for w in res["warnings"]:
-                st.warning(w)
-            with open(res["path"], "rb") as f:
-                st.download_button("⬇️ hwpx 다운로드", f, file_name=Path(res["path"]).name)
-            if st.session_state.get("pdf") and os.path.exists(st.session_state["pdf"]):
-                with open(st.session_state["pdf"], "rb") as f:
-                    st.download_button("⬇️ PDF 다운로드", f, file_name=Path(st.session_state["pdf"]).name)
-            pages = st.session_state.get("pages") or []
-            if pages:
-                st.subheader(f"미리보기 ({len(pages)}쪽)")
-                for i in range(0, len(pages), 3):
-                    cols = st.columns(3)
-                    for c, p in zip(cols, pages[i:i + 3]):
-                        c.image(p, caption=Path(p).stem, use_container_width=True)
+                    with st.spinner("hwpx 작성 중…"):
+                        res = pipeline.build_hwpx(P)
+                except OutputLocked as e:
+                    st.error(str(e))
+                if res is None:
+                    st.stop()
+                save()
+                st.session_state["build_res"] = res
+                if pdf_too:
+                    from eia.hwpx import render
+                    try:
+                        with st.spinner("PDF 변환 중…"):
+                            pdf = render.to_pdf(res["path"])
+                            st.session_state["pages"] = render.pdf_pages(pdf, P.dir / "_preview")
+                            st.session_state["pdf"] = str(pdf)
+                    except Exception as e:
+                        st.error(f"PDF 변환 실패: {e}")
+            res = st.session_state.get("build_res")
+            if res:
+                st.success(f"생성 완료 ({res['size'] / 1e6:.1f} MB)")
+                if res["residual"]:
+                    st.error("양식 문구 잔존: " + ", ".join(res["residual"]) + " — ④에서 확인하세요.")
+                for w in res["warnings"]:
+                    st.warning(w)
+                with open(res["path"], "rb") as f:
+                    st.download_button("hwpx 다운로드", f, icon=":material/download:", file_name=Path(res["path"]).name)
+                if st.session_state.get("pdf") and os.path.exists(st.session_state["pdf"]):
+                    with open(st.session_state["pdf"], "rb") as f:
+                        st.download_button("PDF 다운로드", f, icon=":material/download:", file_name=Path(st.session_state["pdf"]).name)
+                pages = st.session_state.get("pages") or []
+                if pages:
+                    st.subheader(f"미리보기 ({len(pages)}쪽)")
+                    for i in range(0, len(pages), 3):
+                        cols = st.columns(3)
+                        for c, p in zip(cols, pages[i:i + 3]):
+                            c.image(p, caption=Path(p).stem, use_container_width=True)

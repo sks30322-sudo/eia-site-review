@@ -1042,7 +1042,7 @@ def build(template, content: dict, images: dict, out, project_type: str = "golf"
         hit = next(((r, tc) for r, cc, tc in d.cells(t) if cc == 0 and r > 0 and norm(row["label"]) in norm(txt(tc))),
                    None)
         if hit is None:
-            if not row.get("optional"):
+            if row.get("optional") is not True:          # 예전 저장본의 NaN 은 표시 없음으로 봄
                 d.warnings.append(f"종합표 라벨 없음: {row['label']}")
             continue
         r = hit[0]
