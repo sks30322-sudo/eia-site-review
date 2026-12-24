@@ -238,7 +238,7 @@ def wetland_txt(w: dict | None, mg: dict | None) -> str:
             hits.append(f"{e['title']}({e.get('name') or '-'}) {km(e['dist_m'])} 이격")
     if hits:
         return "해당 (" + ", ".join(hits) + ", 관계기관 협의 필요)"
-    if not w or w.get("error"):
+    if failed(w) or failed(mg):
         return "자료 확인 필요"
     return "해당없음"
 
@@ -276,7 +276,32 @@ def landslide_caption(ls) -> str:
     return f" ‣ 대상지 : {parts} — {tail}"
 
 
-def _ox(flag: bool) -> str:
+def failed(d: dict | None) -> bool:
+    """분석을 하지 않았거나 조회에 실패한 결과. 이때는 '해당없음'으로 쓰지 않는다."""
+    return not d or bool(d.get("error"))
+
+
+PROTECT_NAMES = {"wetland": "습지보호지역", "wetland_sido": "습지보호지역", "wetland_mgmt": "습지주변관리지역",
+                 "water_source": "상수원보호구역", "wildlife": "야생생물보호구역", "wildlife_sp": "야생생물특별보호구역",
+                 "baekdu": "백두대간보호지역", "heritage": "국가유산보호구역", "eco_landscape": "생태경관보전지역",
+                 "migratory": "철새도래지", "census": "겨울철 조류 동시센서스", "inland_wetland": "내륙습지",
+                 "forest_protect": "산림보호구역"}
+
+
+def with_gap(value: str, hit: bool, pro: dict, keys) -> str:
+    """여러 보호지역을 함께 보는 칸: 일부 자료가 없으면 '해당없음' 대신 '확인 필요', 해당이 있으면 뒤에 덧붙인다."""
+    miss = list(dict.fromkeys(PROTECT_NAMES.get(k, k) for k in keys if failed(pro.get(k))))
+    if not miss:
+        return value
+    if hit:
+        return f"{value}, {'·'.join(miss)} 자료 확인 필요"
+    return f"확인 필요 ({'·'.join(miss)} 자료 조회 실패)"
+
+
+def _ox(flag: bool, ok: bool = True) -> str:
+    """O/X. 자료가 없어(ok=False) 판정할 수 없으면 '-'."""
+    if not flag and not ok:
+        return "-"
     return "O" if flag else "X"
 
 
@@ -305,7 +330,7 @@ def zoning_sentence(lu: dict | None) -> str:
         return ""
     txt = f"「국계법」상 용도지역은 {', '.join(zones)}" if zones else "「국계법」상 용도지역 확인 필요"
     if others:
-        txt += f"이며, {', '.join(others[:2])}{' 등' if len(others) > 2 else ''}" + \
+        txt += f"이며, {', '.join(others[:2])}" + \
                (f" 등 {len(others)}건" if len(others) > 2 else "") + "의 다른 법령상 지역지구가 지정되어 있음"
     return txt
 
@@ -327,6 +352,9 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
     zoning = info.get("zoning") or "확인 필요"
 
     e1, e2, e3 = eco.get("grade1_pct", 0) or 0, eco.get("grade2_pct", 0) or 0, eco.get("grade3_incl_pct", 0) or 0
+    eco_ok = not eco.get("error") and eco.get("grade2_pct") is not None
+    ridge_ok, basin_ok = not failed(rid), not failed(bas)
+    river_ok = not failed(wat) and not any("하천망" in x for x in wat.get("errors") or [])
     rid = ridge_mod.normalize(rid)
     cross = rid.get("crossing") or []
     near_r = rid.get("nearest") or {}
@@ -357,12 +385,19 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
     e9 = eco.get("special_pct") or 0
     if e9 > 0:
         eco_txt += f", 별도관리지역 {pct(e9)}"
+    eco_need = "확인 필요 (생태자연도 자료 조회 실패)"
+    if not eco_ok:
+        eco_txt = "확인 필요 (자료 조회 실패)"
     if cross:
         c0 = cross[0]
         ridge_txt = f"{josa(c0['name'])} 대상지를 통과(약 {c0['cross_m']:,}m)"
     else:
         nn = min((v for v in near_r.values() if v), key=lambda v: v["dist_m"], default=None)
         ridge_txt = f"{nn['name']}({nn['cls']}) {sep(nn['dist_m'])}" if nn else "반경 내 산줄기 없음"
+    ridge_need = "확인 필요 (산줄기 자료 조회 실패)"
+    if not ridge_ok:
+        ridge_txt = ridge_need
+    ridge_from = f"대상지로부터 {ridge_txt}" if ridge_ok and any(near_r.values()) else ridge_txt     # 통과하지 않을 때
     others = [v for k, v in near_r.items() if v and v["dist_m"] > 0 and k != "지맥"]
     ridge_other = ", ".join(f"{v['name']}({v['cls']}) {sep(v['dist_m'])}" for v in others)
 
@@ -393,14 +428,25 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
     if cross:
         box.append({"head": P["box_ridge_head"],
                     "body": [f"․ {ridge_txt}함", "  - 능선축 및 산줄기 보전방안 검토 필요"]})
+    elif not ridge_ok:
+        box.append({"head": P["box_ridge_head"], "body": [f"․ {ridge_need}"]})
     hits = [v for v in pro.values() if isinstance(v, dict) and (v.get("inside") or _near(v))]
-    if hits:
+    pro_miss = [v.get("title") or k for k, v in pro.items() if isinstance(v, dict) and v.get("error")]
+    if failed(pro):
+        pro_miss = ["보호지역 전체"]
+    miss_line = f"보호지역 자료 확인 필요 (조회 실패: {', '.join(pro_miss)})" if pro_miss else ""
+    if hits or miss_line:
         box.append({"head": "○ 보호지역 저촉 및 인접(500m 이내) 여부",
                     "body": [f"․ {v['title']}({v.get('name') or '-'}) {'저촉' if v.get('inside') else sep(v['dist_m'])}"
-                             for v in hits] + ["  - 관계기관 협의 및 보전방안 검토 필요"]})
+                             for v in hits] + (["  - 관계기관 협의 및 보전방안 검토 필요"] if hits else [])
+                    + ([f"․ {miss_line}"] if miss_line else [])})
     wnear = [x for x in rivers if x["dist_m"] <= 300]
-    if wnear or lake_state(300) in ("near", "unnamed"):
+    river_need = "확인 필요 (하천망 자료 조회 실패)"
+    river_line = "하천 이격거리 " + river_need
+    if wnear or not river_ok or lake_state(300) in ("near", "unnamed"):
         body = [f"․ {x['name']}({x['cat']}) {sep(x['dist_m'])}" for x in wnear]
+        if not river_ok:
+            body.append("․ " + river_line)
         if lake_state(300) != "clear":
             body.append("․ " + lake_line(res, lake, lake_state(300)))
         box.append({"head": "○ 하천·호소 수변지역(300m 이내) 여부", "body": body + ["  - 유출수 처리대책 등 수질보전방안 수립 필요"]})
@@ -424,25 +470,32 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
     def prow(label, keys, ox_flag=None):
         es = [pro.get(k) for k in keys if pro.get(k)]
         inside = any(e.get("inside") for e in es)
+        ok = bool(es) and not any(e.get("error") for e in es)
         cand = [e for e in es if e.get("dist_m") is not None]
         best = min(cand, key=lambda e: e["dist_m"]) if cand else (es[0] if es else None)
-        return {"label": label, "ox": _ox(inside if ox_flag is None else ox_flag), "text": dist_phrase(best)}
+        text = dist_phrase(best)
+        if not ok and "확인 필요" not in text:
+            text += ", 일부 자료 확인 필요"
+        return {"label": label, "ox": _ox(inside if ox_flag is None else ox_flag, ok), "text": text}
+
+    baekdu_bad = failed(pro.get("baekdu"))
 
     summary = [
-        {"label": "생태자연도 1등급", "ox": _ox(e1 > 0), "text": eco_txt},
+        {"label": "생태자연도 1등급", "ox": _ox(e1 > 0, eco_ok), "text": eco_txt},
         {"label": "백두대간 보호지역, 정맥, 지맥",
-         "ox": _ox(bool(cross) or bool((pro.get("baekdu") or {}).get("inside"))), "text": ridge_txt},
+         "ox": _ox(bool(cross) or bool((pro.get("baekdu") or {}).get("inside")), ridge_ok and not baekdu_bad),
+         "text": ridge_txt + (", 백두대간보호지역 자료 확인 필요" if ridge_ok and baekdu_bad else "")},
         prow("습지보호지역", ["wetland", "wetland_sido"]),
         prow("야생생물보호구역", ["wildlife", "wildlife_sp"]),
         {"label": "특정도서지역", "ox": "X", "text": "-"},
-        {"label": "수질오염총량", "ox": _ox(bool(main)),          # '관리지역'·'단위유역' 양식 모두
+        {"label": "수질오염총량", "ox": _ox(bool(main), basin_ok),          # '관리지역'·'단위유역' 양식 모두
          "text": f"{main['name']} ({main['label']})" if main else "확인 필요"},
-        {"label": "팔당·대청호 상수원", "ox": _ox(bool(special_in)),
-         "text": special_in[0]["label"] if special_in else "-"},
+        {"label": "팔당·대청호 상수원", "ox": _ox(bool(special_in), basin_ok),
+         "text": special_in[0]["label"] if special_in else "-" if basin_ok else "확인 필요"},
         dict(prow("산림유전자원보호구역", ["forest_gene"]), optional=True),
         dict(prow("겨울철조류동시센서스", ["census"]), optional=True),     # 육상태양광 양식
         dict(prow("겨울철새도래지", ["migratory"]), optional=True),
-        {"label": "상수원보호구역", "ox": _ox(bool(ws and ws.get("inside"))), "text": zone_row(ws, zj)},
+        {"label": "상수원보호구역", "ox": _ox(bool(ws and ws.get("inside")), not failed(ws)), "text": zone_row(ws, zj)},
         {"label": "취수장", "ox": ("X" if auto["status"] == "clear" else "-") if auto
          else "X" if intake_m_shown is None else _ox(intake_m_shown == 0),
          "text": auto["row"] if auto else
@@ -452,7 +505,7 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
 
     # ---------------------------------------------------- ① 환경보전시책 지역
     def yn(e, near=0):
-        if not e:
+        if failed(e):
             return "자료 확인 필요"
         if e.get("inside"):
             return f"해당 ({e.get('name') or e['title']} 저촉)"
@@ -464,14 +517,15 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
         {"label": "대기보전특별대책지역", "value": "해당없음"},
         {"label": "대기환경규제지역", "value": "해당없음"},
         {"label": "수질보전특별대책지역",
-         "value": f"해당 ({special_in[0]['label']})" if special_in else "해당없음"},
+         "value": f"해당 ({special_in[0]['label']})" if special_in else
+         "해당없음" if basin_ok else "확인 필요 (특별대책지역 자료 조회 실패)"},
         {"label": "자연공원(국립공원", "value": yn(pro.get("park"))},
         {"label": "생태경관보전지역", "value": yn(pro.get("eco_landscape"))},
         {"label": "습지보호지역", "value": yn(pro.get("wetland"))},
         {"label": "야생생물특별보호구역", "value": yn(pro.get("wildlife_sp"))},
         {"label": "백두대간보호지역, 정맥",
          "value": (ridge_txt + ("하며, " + ridge_other if ridge_other else "")) if cross
-         else f"대상지로부터 {ridge_txt}"},
+         else ridge_from},
         {"label": "상수원보호구역", "value": yn(ws)},
         {"label": "수변구역", "value": yn(pro.get("riparian"))},
         {"label": "문화재보호구역", "value": m.get("heritage") or heritage_txt(pro.get("heritage"))},
@@ -494,10 +548,11 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
         sv = ("해당없음 (" + sv + ")") if s0["dist_m"] > NEAR else sv
     else:
         sv = "해당없음"
+    sv = with_gap(sv, bool(surveys) and surveys[0]["dist_m"] <= NEAR, pro, ("census", "migratory", "inland_wetland"))
     check2 = [
-        {"label": "생태자연도 Ⅰ등급", "value": f"1등급 {pct(e1)} 포함, 원형보전 검토 필요" if e1 > 0 else "해당없음"},
+        {"label": "생태자연도 Ⅰ등급", "value": f"1등급 {pct(e1)} 포함, 원형보전 검토 필요" if e1 > 0 else "해당없음" if eco_ok else eco_need},
         {"label": "생태자연도 Ⅱ등급이면서",
-         "value": f"2등급 지역 {pct(e2)} (현장조사 필요)" if e2 > 0 else "해당없음"},
+         "value": f"2등급 지역 {pct(e2)} (현장조사 필요)" if e2 > 0 else "해당없음" if eco_ok else eco_need},
         {"label": "식생보전등급 2등급 이상",
          "value": "추후 정밀검토 및 현장조사 필요 ⇒ 경사도 20°이상 "
                   + (f"{pct(g20)}" + ("(참고값)" if ref_only else "") if g20 is not None else "확인 필요")
@@ -531,7 +586,7 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
         in_txt = f"해당없음 ({intake_name} {sep(intake_m)})"
     riv_txt = (f"해당없음 (최근접 {river_near['name']}({river_near['cat']}) {sep(river_near['dist_m'])})"
                if river_near and river_near["dist_m"] > 100 else
-               (f"해당 ({river_near['name']} {km(river_near['dist_m'])})" if river_near else "해당없음"))
+               (f"해당 ({river_near['name']} {km(river_near['dist_m'])})" if river_near else "해당없음" if river_ok else river_need))
     check3 = [
         {"label": "이용시 발생 하․폐수", "value": "추후 검토 필요"},
         {"label": "상수원보호구역이 지정·공고된 경우에는", "value": ws_txt},
@@ -544,22 +599,28 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
 
     # ---------------------------------------------------- 골프장 표 (중점평가 규정 / 입지기준)
     golf1 = {
-        "2": ["∘ 충분한 환경보호대책 수립 필요" if (g25 or 0) >= 40 else "∘ 해당없음(40% 미만)",
+        "2": ["∘ 충분한 환경보호대책 수립 필요" if (g25 or 0) >= 40 else
+              "∘ 확인 필요 (경사도 미산정)" if g25 is None else "∘ 해당없음(40% 미만)",
               f"∘ 대상지 : 25° 이상인 지역 {pct(g25) if g25 is not None else '확인 필요'}" + ("(참고값)" if ref_only else "")],
-        "4": [f"∘ 2등급 {pct(e2)}, 현지조사 후 확인될 시 원형보전 검토 필요" if (e1 + e2) > 0 else "∘ 해당없음",
-              f"∘ 1등급 {pct(e1)}, 제척 또는 원형보전 검토 필요" if e1 > 0 else "∘ 해당없음",
+        "4": [f"∘ 2등급 {pct(e2)}, 현지조사 후 확인될 시 원형보전 검토 필요" if (e1 + e2) > 0 else
+              "∘ 해당없음" if eco_ok else f"∘ {eco_need}",
+              f"∘ 1등급 {pct(e1)}, 제척 또는 원형보전 검토 필요" if e1 > 0 else "∘ 해당없음" if eco_ok else f"∘ {eco_need}",
               "∘ 현지조사 후 확인될 시 저감방안 강구 필요"],
-        "6": ["∘ 추후 검토 필요" if wnear else "∘ 해당없음",
+        "6": ["∘ 추후 검토 필요" if wnear else "∘ 해당없음" if river_ok else f"∘ {river_need}",
               "∘ " + storage_value(res, lake, lake_state(300), 300),
-              ("∘ 해당(" + ", ".join(f"{x['name']} {km(x['dist_m'])}" for x in wnear) + ")") if wnear else "∘ 해당없음",
-              "∘ 해당" if _near(pro.get("riparian"), 300) or (pro.get("riparian") or {}).get("inside") else "∘ 해당없음"],
-        "8": [f"∘ {cross[0]['name']} 통과, 산줄기 보전방안 검토 필요" if cross else "∘ 해당없음"],
+              ("∘ 해당(" + ", ".join(f"{x['name']} {km(x['dist_m'])}" for x in wnear) + ")") if wnear else
+              "∘ 해당없음" if river_ok else f"∘ {river_need}",
+              "∘ 해당" if _near(pro.get("riparian"), 300) or (pro.get("riparian") or {}).get("inside") else
+              "∘ 확인 필요 (수변구역 자료 조회 실패)" if failed(pro.get("riparian")) else "∘ 해당없음"],
+        "8": [f"∘ {cross[0]['name']} 통과, 산줄기 보전방안 검토 필요" if cross else
+              "∘ 해당없음" if ridge_ok else f"∘ {ridge_need}"],
     }
-    states = [zj["status"] if zj else ("unknown" if ws and not ws.get("error") and ws.get("dist_m") is not None else None),
+    states = [zj["status"] if zj else ("unknown" if ws and not ws.get("error") and ws.get("dist_m") is not None
+                                       else "unknown" if failed(ws) else None),
               ij["status"] if ij else ("review" if intake_m is not None and intake_m <= 15000 else None)]
     if "review" in states or special_in:
         rule1_txt = "∘ 검토 필요(유하거리 확인)"
-    elif "unknown" in states:
+    elif "unknown" in states or not basin_ok:
         rule1_txt = "∘ 확인 필요(유하거리)"
     elif ij or intake_m is not None:
         rule1_txt = "∘ 해당없음"
@@ -567,7 +628,7 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
         rule1_txt = "∘ 해당없음(취수장 확인 필요)"
     golf2 = {"1": [rule1_txt,
                    "∘ 해당없음",
-                   "∘ 확인 필요" if special_in else "∘ 해당없음"]}
+                   "∘ 확인 필요" if special_in or not basin_ok else "∘ 해당없음"]}
 
     # ---------------------------------------------------- 캡션
     ftype = fr.get("type") or {}
@@ -585,13 +646,13 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
                        + (f" ※ 임상도 미구분지 {pct(unc)}" if unc else "")) if age else " ‣ 임상도 확인 필요",
         "ridge": (f" ‣ {josa(cross[0]['name'])} 대상지를 약 {cross[0]['cross_m']:,}m 통과"
                   + (f"하며, {ridge_other}되어 있음" if ridge_other else "함")) if cross
-        else f" ‣ 대상지로부터 {ridge_txt}되어 있음",
+        else " ‣ " + ridge_from + ("되어 있음" if ridge_from.endswith("이격") else ""),
         "slope": (f" ‣ 대상지 : 경사도 20도 이상 {pct(g20)}, 25도 이상 {pct(g25)} 분포(평균 경사도 {sl.get('mean')}도)"
                   + (f" ※ {slope_ref}으로 정밀 DEM 분석 필요" if ref_only else f" ※ {slope_ref}")) if g20 is not None else " ‣ 경사도 확인 필요",
         "basin": (f" ‣ 대상지는 수질오염총량 단위유역 중 “{main['name']}”단위유역({main['label']})에 위치함"
                   if main else " ‣ 수질오염총량 단위유역 확인 필요"),
         "water": " ‣ 대상지 인근 수계 : " + ", ".join(
-            ([f"{river_near['cat']} {river_near['name']} {sep(river_near['dist_m'])}"] if river_near else [])
+            ([f"{river_near['cat']} {river_near['name']} {sep(river_near['dist_m'])}"] if river_near else [] if river_ok else ["국가·지방하천 확인 필요"])
             + ([("소하천구역" if small['name'] in ("(무명)", "") else f"소하천({small['name']})")
                  + f" {sep(small['dist_m'])}"] if small else []))
                  + " ※ 방류(우수 유입) 하천은 사업계획 수립 후 확정 필요",
@@ -627,6 +688,10 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
     policy = [f" ․ 대상지 내에 {v['title']}({v.get('name') or '-'})이(가) 위치함" for v in policy_hits]
     if special_in:
         policy.append(f" ․ {special_in[0]['label']} 내 위치")
+    elif not basin_ok:
+        policy.append(" ․ 수질보전특별대책지역 확인 필요 (자료 조회 실패)")
+    if miss_line:
+        policy.append(f" ․ {miss_line}")
     zs = zoning_sentence(a.get("landuse"))
     if zs:
         policy.insert(0, f" ․ {zs}")
@@ -634,7 +699,7 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
         policy.insert(0, f" ․ 본 사업대상지는 총 {area:,.0f}㎡이며, 용도지역은 {zoning}임")
         if fpro.get("inside"):
             policy.append(f" ․ 대상지 내에 산림보호구역({fpro.get('name') or '-'})이 위치함")
-    nature = [f" ․ 생태자연도 {eco_txt}이며, 현존식생 및 식생보전등급 현황은 추후 정밀 조사 필요"]
+    nature = [f" ․ 생태자연도 {eco_txt}{'이며' if eco_ok else ''}, 현존식생 및 식생보전등급 현황은 추후 정밀 조사 필요"]
     if e9 > 0:
         nature.append(f"  ⇒ 별도관리지역 {pct(e9)} 포함으로 관계 법률(자연공원법 등)에 따른 행위제한 확인 및 "
                       "관계기관 협의, 원형보전 검토 필요")
@@ -650,14 +715,18 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
         water.append(" ․ " + ij["line"])
     for x in wnear:
         water.append(f" ․ {x['name']}({x['cat']}) {sep(x['dist_m'])}")
+    if not river_ok:
+        water.append(f" ․ {river_line}")
     if lake_state(300) != "clear":
         water.append(" ․ " + lake_line(res, lake, lake_state(300)))
     etc = []
-    old = sum(v for k, v in age.items() if k in ("5영급", "6영급"))
+    old = round(sum(v for k, v in age.items() if k.endswith("영급") and k[:-2].isdigit() and int(k[:-2]) >= 5), 1)
     if old > 0:
         etc += [" ․ 대상지의 임상도 조사결과 검토 필요", f"  ⇒ 임상도 5영급 이상이 {pct(old)}"]
     if cross:
         etc.append(f" ․ {cross[0]['name']}(능선축) 통과 — 산줄기 보전방안 검토 필요")
+    elif not ridge_ok:
+        etc.append(f" ․ 산줄기 {ridge_need}")
 
     # ---------------------------------------------------- 육상태양광: 협의지침 회피·신중검토
     if ptype == "solar":
@@ -677,55 +746,67 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
         else:
             nn = min((v for v in near_r.values() if v), key=lambda v: v["dist_m"], default=None)
             r1 = f"{nn['name']} {sep(nn['dist_m'])}" if nn else "해당없음"
+            if not ridge_ok:
+                r1 = ridge_need
+            elif baekdu_bad:
+                r1 = f"{r1}, 백두대간보호지역 자료 확인 필요" if nn else "확인 필요 (백두대간보호지역 자료 조회 실패)"
         g15 = sl.get("ge15")
         her = pro.get("heritage") or {}
         avoid = [
             {"label": "백두대간 및 정맥 보호지역", "value": r1},
             {"label": "생태경관보전지역, 야생생물보호구역, 습지보호지역, 상수원보호구역",
-             "value": ("해당 (" + ", ".join(f"{e['title']}" for e in legal_in) + ")") if legal_in else "해당없음"},
+             "value": with_gap(("해당 (" + ", ".join(f"{e['title']}" for e in legal_in) + ")") if legal_in else "해당없음",
+                               bool(legal_in), pro, prot_keys + ("forest_protect",))},
             {"label": "멸종위기야생생물 및 천연기념물",
              "value": "해당 (철새도래지 저촉)" if (pro.get("migratory") or {}).get("inside") else "추후 검토 필요"},
-            {"label": "생태·자연도 1등급", "value": f"해당 (1등급 {pct(e1)})" if e1 > 0 else "해당없음"},
+            {"label": "생태·자연도 1등급", "value": f"해당 (1등급 {pct(e1)})" if e1 > 0 else "해당없음" if eco_ok else eco_need},
             {"label": "생태·자연도 2등급이면서 식생보전등급",
-             "value": f"추후 검토 필요 (2등급 {pct(e2)}, 식생보전등급 확인 필요)" if e2 > 0 else "해당없음"},
+             "value": f"추후 검토 필요 (2등급 {pct(e2)}, 식생보전등급 확인 필요)" if e2 > 0 else
+             "해당없음" if eco_ok else eco_need},
             {"label": "경사도 15°이상이면서",
              "value": (f"검토 필요 (경사도 15°이상 {pct(g15)}{', 참고값' if ref_only else ''}, 식생보전등급 확인 필요)"
-                       if g15 else "해당없음")},
+                       if g15 else "확인 필요 (경사도 미산정)" if g15 is None else "해당없음")},
             {"label": "지형변화지수", "value": "추후 검토 필요"},
             {"label": "문화재보호구역 등 경관보전",
              "value": "해당 (국가유산보호구역 저촉)" if her.get("inside")
-             else ("해당 (생태경관보전지역 저촉)" if (pro.get("eco_landscape") or {}).get("inside") else "해당없음")},
+             else ("해당 (생태경관보전지역 저촉)" if (pro.get("eco_landscape") or {}).get("inside")
+                   else with_gap("해당없음", False, pro, ("heritage", "eco_landscape")))},
             {"label": "산사태위험 1,2등급지", "value": landslide_avoid(a.get("landslide"))},
         ]
         near1k = [pro[k] for k in prot_keys + ("baekdu",) if (pro.get(k) or {}).get("dist_m") is not None
                   and 0 < pro[k]["dist_m"] <= 1000]
-        sv = [pro.get(k) for k in ("census", "inland_wetland")]
+        sv_keys = ("census", "inland_wetland")
+        sv = [pro.get(k) for k in sv_keys]
         sv = sorted([s for s in sv if s and s.get("dist_m") is not None], key=lambda s: s["dist_m"])
         careful = [
             {"label": "2등급지(식생보전 IV등급)이면서 경사도 15°이하",
-             "value": (f"검토 필요 (2등급 {pct(e2)}, 경사도 15° 미만 {pct(100 - (g15 or 0))})" if e2 > 0 else "해당없음")},
+             "value": (f"검토 필요 (2등급 {pct(e2)}, 경사도 15° 미만 {pct(100 - g15) if g15 is not None else '확인 필요'})" if e2 > 0
+                       else "해당없음" if eco_ok else eco_need)},
             {"label": "동물 이동로가 되는 주요 능선",
-             "value": f"검토 필요 ({cross[0]['name']} 능선 통과)" if cross else "해당없음"},
+             "value": f"검토 필요 ({cross[0]['name']} 능선 통과)" if cross else "해당없음" if ridge_ok else ridge_need},
             {"label": "식생보전 III-IV등급의 양호한 산림", "value": "추후 검토 필요"},
             {"label": "산림 경계와 연접한 경작지",
              "value": f"경사도 20°이상인 지역 {pct(g20)}{'(참고값)' if ref_only else ''}" if g20 is not None else "확인 필요"},
             {"label": "입지회피 보호지역의 반경 1km",
-             "value": ("해당 (" + ", ".join(f"{e['title']} {km(e['dist_m'])}" for e in near1k) + ")") if near1k
-             else "해당없음"},
+             "value": with_gap(("해당 (" + ", ".join(f"{e['title']} {km(e['dist_m'])}" for e in near1k) + ")") if near1k
+                               else "해당없음", bool(near1k), pro, prot_keys + ("baekdu",))},
             {"label": "인근에 서식하는 법정보호 야생생물", "value": "추후 조사 필요"},
             {"label": "무리를 지어 번식", "value": "추후 조사 필요"},
             {"label": "생태계변화관찰 지역",
-             "value": (f"{sv[0]['title']}({sv[0]['name']})이 {sep(sv[0]['dist_m'])}하여 위치" if sv else "해당없음")},
+             "value": with_gap(f"{sv[0]['title']}({sv[0]['name']})이 {sep(sv[0]['dist_m'])}하여 위치" if sv else "해당없음",
+                               bool(sv), pro, sv_keys)},
             {"label": "능선부 좌우 일정 이격거리",
              "value": "해당 (능선부 50m 이내)" if any(e["dist_m"] <= 50 for e in (rid.get("items") or []))
-             else "해당없음"},
+             else "해당없음" if ridge_ok else ridge_need},
             {"label": "노두 등 특이지형", "value": "추후 현장조사 필요"},
             {"label": "토사유출로 인한 수질",
-             "value": runoff_value(bool(wnear), res, lake, lake_state(300))},
+             "value": river_need if not river_ok and not wnear and lake_state(300) != "near"
+             else runoff_value(bool(wnear), res, lake, lake_state(300))},
             {"label": "수려한 경관", "value": "해당없음"},
             {"label": "랜드마크",
              "value": f"검토 필요 ({her.get('name') or '국가유산'} {km(her['dist_m'])})"
-             if her.get("dist_m") is not None and her["dist_m"] <= 1000 else "해당없음"},
+             if her.get("dist_m") is not None and her["dist_m"] <= 1000
+             else with_gap("해당없음", False, pro, ("heritage",))},
             {"label": "조망점에서 경관 시뮬레이션", "value": "추후 검토 필요"},
         ]
         if any(not v["value"].startswith(("해당없음", "추후", "확인")) for v in avoid):
@@ -735,11 +816,15 @@ def make_content(info: dict, a: dict, manual: dict | None = None) -> dict:
              sum(v for k, v in bins.items() if k in ("20~25", "25~30", "30~90"))]
         out["slope_table"] = {"area": [f"{area * v / 100:,.0f}" for v in b] + [f"{area:,.0f}"],
                               "pct": [f"{v:.1f}" for v in b] + ["100.0"]}
+        if not bins:                                  # 경사도를 산정하지 못함: 0% 로 쓰지 않는다
+            out["slope_table"] = {"area": ["-"] * 5 + [f"{area:,.0f}"], "pct": ["-"] * 6}
         cap["slope"] = (f"  ‣ 평균 경사도 {sl.get('mean')}°" + (" (SRTM 30m 참고값, 정밀 DEM 분석 필요)" if ref_only else "")
                         if sl.get("mean") is not None else "  ‣ 경사도 확인 필요")
         c0 = (pro.get("census") or {})
         cap["census"] = (f" ‣ 대상지로부터 {sep(c0['dist_m'])}하여 ‘{c0.get('name')}’ 겨울철 조류 동시센서스 지역이 위치함"
-                         if c0.get("dist_m") is not None else " ‣ 반경 내 겨울철 조류 동시센서스 지역 없음")
+                         if c0.get("dist_m") is not None else
+                         " ‣ 겨울철 조류 동시센서스 지역 확인 필요 (자료 조회 실패)" if failed(c0) else
+                         " ‣ 반경 내 겨울철 조류 동시센서스 지역 없음")
         cap["landslide"] = landslide_caption(a.get("landslide"))
         out.update(solar_avoid=avoid, solar_careful=careful)
         out["review"] = {"policy": policy or [" ․ 대상지는 중점검토대상지역에 해당하지 않는 것으로 조사됨"],

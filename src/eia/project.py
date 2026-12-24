@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -44,14 +45,33 @@ class Project:
 
     @property
     def hwpx_path(self) -> Path:
-        return self.dir / f"{self.address or self.site}_환경입지검토서.hwpx"
+        return self.dir / f"{file_name(self.address or self.site)}_환경입지검토서.hwpx"
 
     @property
     def geom(self):
         return shape(self.parcel) if self.parcel else None
 
-    def set_geom(self, g4326):
+    def set_geom(self, g4326) -> bool:
+        """대상지 경계 지정. 경계가 달라졌으면 이전 경계로 만든 분석·도면·문구를 비우고 True.
+        비우기 전 내용은 프로젝트 폴더에 project_경계변경전_*.json 으로 보관한다. 직접 입력한 분석 옵션은 남긴다."""
+        old = self.geom
+        if old is not None and old.equals(g4326):
+            return False
+        cleared = bool(self.analysis or self.maps or self.content)
+        if cleared:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            (self.dir / f"project_경계변경전_{stamp}.json").write_text(self._json(), encoding="utf-8")
         self.parcel = mapping(g4326)
+        self.analysis, self.maps, self.map_style, self.map_settings, self.content = {}, {}, {}, {}, None
+        if old is not None:
+            self.area_m2 = 0.0
+            if self.manual.pop("zoning_auto", None):      # 자동 조회한 용도지역도 이전 경계의 값
+                self.zoning = ""
+        return cleared
+
+    def _json(self) -> str:
+        return json.dumps(asdict(self), ensure_ascii=False, indent=1, default=str)
 
     def info(self) -> dict:
         return dict(address=self.address, area_m2=self.area_m2, zoning=self.zoning, date=self.date,
@@ -61,7 +81,7 @@ class Project:
         self.updated = dt.datetime.now().isoformat(timespec="seconds")
         self.dir.mkdir(parents=True, exist_ok=True)
         p = self.dir / "project.json"
-        p.write_text(json.dumps(asdict(self), ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+        p.write_text(self._json(), encoding="utf-8")
         return p
 
     @classmethod
@@ -91,6 +111,14 @@ class Project:
         new = off | {_key(site)} if hidden else off - {_key(site)}
         if new != off:
             config.save_settings({"hidden_projects": sorted(new)})
+
+
+BAD_CHARS = r'<>:"/\|?*'                    # 윈도우 파일 이름에 쓸 수 없는 글자
+
+
+def file_name(s: str) -> str:
+    """주소를 파일 이름으로. 쓸 수 없는 글자는 '_'."""
+    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", s).strip()
 
 
 def _key(site: str) -> str:

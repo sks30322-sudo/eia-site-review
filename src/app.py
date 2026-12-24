@@ -14,7 +14,7 @@ import streamlit as st
 
 from eia import config, parcel, pipeline, updater
 from eia.maps.layers import MAP_TITLES, MAPS, format_percent, parse_percent
-from eia.project import PROJECT_TYPES, Project
+from eia.project import BAD_CHARS, PROJECT_TYPES, Project
 from eia.rules.engine import lake_dist
 
 st.set_page_config(page_title="환경입지검토서 작성", page_icon=str(Path(__file__).resolve().parent / "icon.png"), layout="wide")
@@ -272,6 +272,30 @@ def comma_input(box, label: str, key: str, get, put, unit: str, help: str | None
     box.text_input(label, key=key, on_change=changed, help=help)
 
 
+def keep_input(box, label: str, name: str, value: str, **kw) -> str:
+    """저장된 값을 보여 주고 입력값을 돌려주는 글자 입력칸.
+    value 를 입력칸에 바로 넘기면 고칠 때마다 다른 칸으로 바뀌어 연달아 고친 두 번째 값이 사라진다.
+    그래서 이름을 고정하고, 다른 동작으로 저장값이 바뀐 때만 칸의 내용을 바꾼다."""
+    key, value = wkey(name), value or ""
+    if key not in st.session_state or st.session_state.get(key + "_src") != value:
+        st.session_state[key] = value
+    out = box.text_input(label, key=key, **kw)
+    st.session_state[key + "_src"] = out
+    return out
+
+
+def set_boundary(g, msg: str):
+    """경계 저장. 경계가 달라졌으면 이전 분석·도면·문구가 비워지므로 입력칸·결과 표시도 새로 연다."""
+    p = pj()
+    cleared = p.set_geom(g)
+    p.area_m2 = round(parcel.area_m2(g))
+    if cleared:
+        open_project(p)
+        msg += " — 경계가 바뀌어 이전 분석·도면·문구를 비웠습니다. 대표 주소와 ② 분석 옵션을 확인하고 다시 분석하세요."
+    save(msg)
+    st.rerun()
+
+
 def area_input(P: Project):
     comma_input(st, "면적(㎡) — 경계에서 자동 계산, 수정 가능", f"area_{P.site}",
                 lambda: P.area_m2, lambda v: setattr(P, "area_m2", v), "㎡")
@@ -341,11 +365,14 @@ with st.sidebar:
         name = st.text_input("대상지명(결과 폴더명)", placeholder="예: ○○군 ○○면 ○○리")
         if name.strip():
             st.caption(f"저장 위치: `{config.output_dir(name.strip())}`")
-        old = bool(name.strip()) and Project.exists(name.strip())
+        bad_name = any(ch in BAD_CHARS for ch in name)
+        if bad_name:
+            st.error(f"대상지명에 쓸 수 없는 글자가 있습니다: {' '.join(BAD_CHARS)}")
+        old = bool(name.strip()) and not bad_name and Project.exists(name.strip())
         if old:
             st.info("같은 이름의 작업 폴더가 이미 있습니다. 덮어쓰지 않고 기존 프로젝트를 불러옵니다.")
         if st.button("기존 프로젝트 불러오기" if old else "만들기", type="primary", use_container_width=True,
-                     disabled=not name.strip(), key="make_site"):
+                     disabled=not name.strip() or bad_name, key="make_site"):
             if old:
                 Project.set_hidden(name.strip(), False)
                 open_project(Project.load(name.strip()))
@@ -431,9 +458,11 @@ tabs = st.tabs(TAB_NAMES)
 with tabs[0]:
     left, right = st.columns([2, 3])                     # 왼쪽 입력 패널, 오른쪽 지도
     with left.container(key="panel_site"):
-        P.address = st.text_input("대표 주소(표지·개요에 표기)", P.address,
-                                  placeholder="○○도 ○○군 ○○면 ○○리 산00-0")
+        P.address = keep_input(st, "대표 주소(표지·개요에 표기)", "address", P.address,
+                               placeholder="○○도 ○○군 ○○면 ○○리 산00-0")
         src = st.radio("대상지 경계", ["주소로 필지 조회(V-World)", "shp 파일", "GeoJSON 파일"], horizontal=True)
+        if P.analysis or P.content:
+            st.caption("경계를 바꾸면 이전 분석·도면·문구가 비워집니다. 비우기 전 내용은 프로젝트 폴더에 보관합니다.")
         if src.startswith("주소"):
             txt = st.text_area("필지 주소 (한 줄에 하나, 여러 필지는 합쳐짐)",
                                "\n".join(P.addresses or ([P.address] if P.address else [])), height=110)
@@ -445,12 +474,10 @@ with tabs[0]:
                     P.addresses = adds
                     if not P.address:
                         P.address = adds[0]
-                    P.set_geom(g)
-                    P.area_m2 = round(parcel.area_m2(g))
-                    save(f"필지 {len(props)}건 조회 완료")
-                    st.rerun()
                 except Exception as e:
                     st.error(config.mask(str(e)))
+                else:
+                    set_boundary(g, f"필지 {len(props)}건 조회 완료")
         elif src == "shp 파일":
             with st.expander("shp 파일 준비 방법 (좌표계·폴리곤)", icon=":material/info:", expanded=False):
                 st.markdown(SHP_HELP)
@@ -466,25 +493,19 @@ with tabs[0]:
                     path = next((x for x in paths if x.lower().endswith(".shp")), "")
                 if path:
                     g = parcel.from_shp(path)
-                    P.set_geom(g)
-                    P.area_m2 = round(parcel.area_m2(g))
-                    save("경계 불러옴")
-                    st.rerun()
+                    set_boundary(g, "경계 불러옴")
                 else:
                     st.warning("shp 파일을 선택하세요.")
         else:
             up = st.file_uploader("GeoJSON", type=["geojson", "json"])
             if up and st.button("경계 불러오기", type="primary"):
                 g = parcel.from_geojson(save_upload(up))
-                P.set_geom(g)
-                P.area_m2 = round(parcel.area_m2(g))
-                save("경계 불러옴")
-                st.rerun()
+                set_boundary(g, "경계 불러옴")
     with left.container(key="panel_info"):
         area_input(P)
         st.caption(f"약 {(P.area_m2 or 0) * 0.3025:,.0f}평")
         z1, z2 = st.columns([3, 2], vertical_alignment="bottom")
-        typed = z1.text_input("용도지역", P.zoning, placeholder="V-World 에서 불러오기 또는 직접 입력")
+        typed = keep_input(z1, "용도지역", "zoning", P.zoning, placeholder="V-World 에서 불러오기 또는 직접 입력")
         if typed != P.zoning:
             P.zoning = typed
             P.manual["zoning_auto"] = False                  # 직접 고친 값은 분석 때 덮어쓰지 않음
@@ -496,7 +517,7 @@ with tabs[0]:
             else:
                 save("용도지역 조회")
                 st.rerun()
-        P.date = st.text_input("작성년월", P.date or dt.date.today().strftime("%Y. %m"))
+        P.date = keep_input(st, "작성년월", "date", P.date or dt.date.today().strftime("%Y. %m"))
         if st.button("저장", key="save_site"):
             save("저장됨")
     with right.container(key="panel_map" if P.parcel else "panel_nomap"):
@@ -527,27 +548,27 @@ with tabs[1]:
             st.markdown("**정밀 DEM** — 골프장 규정(10m×10m)용. 없으면 SRTM 30m 참고값으로 계산")
             d1, d2 = st.columns(2)
             with d1:
-                m["dem_tif"] = st.text_input("DEM GeoTIFF 경로", m.get("dem_tif", ""))
+                m["dem_tif"] = keep_input(st, "DEM GeoTIFF 경로", "dem_tif", m.get("dem_tif", ""))
                 up = st.file_uploader("또는 GeoTIFF 업로드", type=["tif", "tiff"], key="tif")
                 if up:
                     m["dem_tif"] = save_upload(up)
             with d2:
-                m["contour_shp"] = st.text_input("수치지형도 등고선 shp 경로", m.get("contour_shp", ""))
-                m["contour_field"] = st.text_input("표고 필드명(비우면 자동)", m.get("contour_field", ""))
+                m["contour_shp"] = keep_input(st, "수치지형도 등고선 shp 경로", "contour_shp", m.get("contour_shp", ""))
+                m["contour_field"] = keep_input(st, "표고 필드명(비우면 자동)", "contour_field", m.get("contour_field", ""))
             st.markdown("**자료 미확보 항목 수동 입력** (비우면 '확인 필요'로 기재)")
             e1, e2, e3 = st.columns(3)
             m.setdefault("intake_dist_m", None)
             comma_input(e1, "최근접 취수장 거리(m)", f"intake_{P.site}", lambda: m.get("intake_dist_m"),
                         lambda v: m.__setitem__("intake_dist_m", v if v > 0 else None), "m", help="0이면 미입력으로 처리")
-            m["intake_name"] = e2.text_input("취수장 명칭", m.get("intake_name", ""))
-            m["heritage"] = e3.text_input("문화재보호구역 검토 문구", m.get("heritage", ""))
+            m["intake_name"] = keep_input(e2, "취수장 명칭", "intake_name", m.get("intake_name", ""))
+            m["heritage"] = keep_input(e3, "문화재보호구역 검토 문구", "heritage", m.get("heritage", ""))
             g1, g2 = st.columns(2)
-            m["intake_location"] = g1.text_input(
-                "취수장 위치 (유하거리 산정용)", m.get("intake_location", ""), placeholder="주소 또는 위도, 경도",
+            m["intake_location"] = keep_input(
+                g1, "취수장 위치 (유하거리 산정용)", "intake_location", m.get("intake_location", ""), placeholder="주소 또는 위도, 경도",
                 help="비우면 재난안전데이터의 취·정수장 후보를 자동으로 찾습니다. 입력하면 그 위치를 취수장으로 보고 "
                      "하천중심선을 따라 유하거리를 계산합니다.")
-            m["flow_start"] = g2.text_input(
-                "배수 시작점 직접 지정 (선택)", m.get("flow_start", ""), placeholder="위도, 경도",
+            m["flow_start"] = keep_input(
+                g2, "배수 시작점 직접 지정 (선택)", "flow_start", m.get("flow_start", ""), placeholder="위도, 경도",
                 help="비우면 대상지 경계의 가장 낮은 곳에서 시작합니다. 확인 지도에서 방향이 틀리면 지정하세요.")
             st.caption("취수장 위치나 시작점을 바꾼 뒤에는 '하류 유하거리' 항목을 다시 분석하고, ④에서 문구를 다시 생성하세요. "
                        "이 PC에서 처음 실행할 때는 하천중심선 색인을 만드느라 몇 분 걸릴 수 있습니다.")
@@ -570,6 +591,11 @@ with tabs[1]:
             errs = {k: v["error"] for k, v in A.items() if isinstance(v, dict) and v.get("error")}
             for k, e in errs.items():
                 st.error(f"{dict(STEPS).get(k, k)}: {e}")
+            prot = {k: v for k, v in (A.get("protect") or {}).items() if isinstance(v, dict)}
+            bad = [f"{v['title']}({v['error']})" for v in prot.values() if v.get("error")]
+            if bad:
+                st.error("보호지역 일부를 조회하지 못했습니다. 검토서에는 '확인 필요'로 적힙니다. "
+                         "'보호지역 이격거리'를 다시 분석한 뒤 ④에서 문구를 다시 생성하세요: " + ", ".join(bad))
             eco, sl, bas = A.get("eco", {}), A.get("slope", {}), A.get("basin", {})
             k1, k2, k3, k4, k5 = st.columns(5, gap="small")
             k1.metric("생태자연도 1등급", f"{eco.get('grade1_pct', '-')}%", border=True, height="stretch")
@@ -618,8 +644,8 @@ with tabs[1]:
                     st.warning(e)
             with r2.container(key="panel_sec_protect"):
                 st.subheader("보호지역 이격거리")
-                rows = [{"구분": v["title"], "저촉": "O" if v.get("inside") else "",
-                         "이격(m)": v.get("dist_m"), "명칭": v.get("name")} for v in A.get("protect", {}).values()]
+                rows = [{"구분": v["title"], "저촉": "O" if v.get("inside") else "조회 실패" if v.get("error") else "",
+                         "이격(m)": v.get("dist_m"), "명칭": v.get("name")} for v in prot.values()]
                 st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True, column_config=COMMA_COLS)
             with r2.container(key="panel_sec_forest"):
                 st.subheader("임상도")
